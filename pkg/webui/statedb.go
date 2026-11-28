@@ -488,12 +488,7 @@ func (s *StateStore) alertTimelineByScenario(ctx context.Context, since time.Tim
 	}
 	defer rows.Close()
 
-	type bucketKey struct {
-		bucket   int64
-		scenario string
-	}
-
-	counts := map[bucketKey]int{}
+	counts := map[string]map[int64]int{}
 	totals := map[string]int{}
 
 	for rows.Next() {
@@ -511,7 +506,11 @@ func (s *StateStore) alertTimelineByScenario(ctx context.Context, since time.Tim
 			continue
 		}
 
-		counts[bucketKey{bucket.Int64, scenario.String}] += count
+		if counts[scenario.String] == nil {
+			counts[scenario.String] = map[int64]int{}
+		}
+
+		counts[scenario.String][bucket.Int64] += count
 		totals[scenario.String] += count
 	}
 
@@ -557,7 +556,7 @@ func (s *StateStore) alertTimelineByScenario(ctx context.Context, since time.Tim
 		var counted int
 
 		for _, band := range bands {
-			count := counts[bucketKey{point.Time.Unix(), band.Name}]
+			count := counts[band.Name][point.Time.Unix()]
 			if count > 0 {
 				point.Breakdown[band.Name] = count
 				counted += count

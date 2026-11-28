@@ -735,9 +735,9 @@ func (c *ChallengeRuntime) GetChallengePage(ctx context.Context, userAgent strin
 const renderFallbackWarnInterval = time.Minute
 
 func (c *ChallengeRuntime) warnRenderFallback(err error) {
-	now := time.Now().UnixNano()
+	nowNano := time.Now().UnixNano()
 	last := c.lastRenderFallbackWarn.Load()
-	if now-last >= int64(renderFallbackWarnInterval) && c.lastRenderFallbackWarn.CompareAndSwap(last, now) {
+	if nowNano-last >= int64(renderFallbackWarnInterval) && c.lastRenderFallbackWarn.CompareAndSwap(last, nowNano) {
 		c.log().Warnf("custom challenge page failed to render, serving the built-in page instead (logged at most once per %s): %s", renderFallbackWarnInterval, err)
 		return
 	}

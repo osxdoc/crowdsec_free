@@ -1,7 +1,6 @@
 package webui
 
 import (
-	"context"
 	"database/sql"
 	"fmt"
 	"os"
@@ -220,7 +219,7 @@ func TestStateStoreAlertStats(t *testing.T) {
 func TestAlertTimelineBreaksDownByScenario(t *testing.T) {
 	store := newTestStateStore(t)
 
-	stats, err := store.AlertStats(context.Background(), time.Now().Add(-24*time.Hour))
+	stats, err := store.AlertStats(t.Context(), time.Now().Add(-24*time.Hour))
 	require.NoError(t, err)
 
 	require.NotEmpty(t, stats.Timeline)
@@ -270,9 +269,9 @@ func TestAlertTimelineFoldsRareScenariosIntoOther(t *testing.T) {
 	now := time.Now().UTC()
 
 	// Seven scenarios: the five busiest get bands, the rest must land in "other".
-	for i := 0; i < 7; i++ {
+	for i := range 7 {
 		repeats := 7 - i
-		for j := 0; j < repeats; j++ {
+		for range repeats {
 			_, err = db.Exec(`INSERT INTO alerts (created_at, updated_at, scenario, events_count, source_ip, kind)
 				VALUES (?, ?, ?, 1, ?, 'crowdsec')`,
 				now.Add(-time.Duration(i+1)*time.Minute).String(), now.String(),
@@ -285,7 +284,7 @@ func TestAlertTimelineFoldsRareScenariosIntoOther(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, store.Close()) })
 
-	stats, err := store.AlertStats(context.Background(), now.Add(-time.Hour))
+	stats, err := store.AlertStats(t.Context(), now.Add(-time.Hour))
 	require.NoError(t, err)
 
 	labels := map[string]bool{}

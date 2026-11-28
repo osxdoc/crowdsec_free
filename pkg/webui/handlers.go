@@ -170,14 +170,8 @@ func buildTimeline(alerts []*models.Alert, since time.Duration) []timelinePoint 
 		start = start.Truncate(24 * time.Hour)
 	}
 
-	// time.Time keys compare the location pointer too, so bucket by Unix time.
-	type bucketKey struct {
-		bucket   int64
-		scenario string
-	}
-
 	buckets := map[int64]int{}
-	byScenario := map[bucketKey]int{}
+	byScenario := map[string]map[int64]int{}
 	totals := map[string]int{}
 
 	for _, alert := range alerts {
@@ -201,7 +195,12 @@ func buildTimeline(alerts []*models.Alert, since time.Duration) []timelinePoint 
 		}
 
 		buckets[bucket.Unix()]++
-		byScenario[bucketKey{bucket.Unix(), scenario}]++
+
+		if byScenario[scenario] == nil {
+			byScenario[scenario] = map[int64]int{}
+		}
+
+		byScenario[scenario][bucket.Unix()]++
 		totals[scenario]++
 	}
 
@@ -233,7 +232,7 @@ func buildTimeline(alerts []*models.Alert, since time.Duration) []timelinePoint 
 		point := timelinePoint{Time: t}
 
 		for _, band := range ranked {
-			if count := byScenario[bucketKey{t.Unix(), band.Name}]; count > 0 {
+			if count := byScenario[band.Name][t.Unix()]; count > 0 {
 				if point.Breakdown == nil {
 					point.Breakdown = map[string]int{}
 				}
