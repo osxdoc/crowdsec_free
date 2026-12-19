@@ -1,0 +1,61 @@
+name: Fork-Sync (Upstream mergen)
+
+# Haelt osxdoc/crowdsec_free automatisch aktuell: mergt taeglich (und auf
+# Knopfdruck) die neuesten Commits von crowdsecurity/crowdsec in den
+# Fork-Branch master - ueber die offizielle GitHub-Sync-API (merge-upstream).
+# Der Default GITHUB_TOKEN reicht dafuer aus, es wird kein PAT gebraucht.
+# Bei Merge-Konflikten: automatisches Issue (nur einmal, bis es geschlossen
+# wird) + der Lauf schlaegt fehl (E-Mail-Benachrichtigung gem. GitHub-Settings).
+
+on:
+  schedule:
+    - cron: "23 4 * * *"      # taeglich 04:23 UTC (05:23 MEZ / 06:23 MESZ)
+  workflow_dispatch:          # manuell: Actions-Tab -> "Fork-Sync" -> "Run workflow"
+
+permissions:
+  contents: write             # merge-upstream braucht Schreibzugriff auf den Fork
+  issues: write               # Fehlerfall: Issue anlegen
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: master mit Upstream mergen
+        id: sync
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          out=$(gh api "repos/$GITHUB_REPOSITORY/merge-upstream" -X POST -f branch=master 2>&1) && rc=0 || rc=$?
+          echo "$out"
+          {
+            echo "### Fork-Sync-Ergebnis"
+            echo '```json'
+            echo "$out"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "rc=$rc" >> "$GITHUB_OUTPUT"
+
+      - name: Erfolg
+        if: steps.sync.outputs.rc == '0'
+        run: |
+          echo "Fork-Branch \`master\` ist mit \`crowdsecurity/crowdsec\` synchron (gemergt oder bereits aktuell)." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Merge-Konflikt melden
+        if: steps.sync.outputs.rc != '0'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          existing=$(gh issue list --state open --search "Fork-Sync: Merge-Konflikt" --json number --jq '.[0].number // empty' 2>/dev/null || true)
+          if [ -z "$existing" ]; then
+            gh issue create \
+              --title "Fork-Sync: Merge-Konflikt mit Upstream" \
+              --body "Der automatische taegliche Sync hat einen Merge-Konflikt gemeldet: Upstream (crowdsecurity/crowdsec) und der Fork haben dieselben Dateien geaendert.
+
+          Manuell aufloesen (lokal oder ueber die GitHub-Oberflaeche) - danach dieses Issue schliessen; der naechste taegliche Sync laeuft dann wieder durch.
+
+          Betroffener Lauf: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            echo "Issue 'Fork-Sync: Merge-Konflikt mit Upstream' wurde angelegt." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Es existiert bereits ein offenes Issue (#$existing) fuer Merge-Konflikte." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit 1
