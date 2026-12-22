@@ -26,9 +26,9 @@ function fmtDate(iso) {
   if (!iso) return '—';
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return iso;
-  return date.toLocaleString(undefined, {
+  return date.toLocaleString(lang, {
     year: 'numeric', month: '2-digit', day: '2-digit',
-    hour: '2-digit', minute: '2-digit', second: '2-digit',
+    hour: '2-digit', minute: '2-digit',
   });
 }
 
@@ -36,11 +36,11 @@ function relTime(iso) {
   if (!iso) return '—';
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return iso;
-  const seconds = Math.round((Date.now() - date.getTime()) / 1000);
-  if (seconds < 60) return `${seconds}s ago`;
-  if (seconds < 3600) return `${Math.round(seconds / 60)}m ago`;
-  if (seconds < 86400) return `${Math.round(seconds / 3600)}h ago`;
-  return `${Math.round(seconds / 86400)}d ago`;
+  const seconds = Math.max(0, Math.round((Date.now() - date.getTime()) / 1000));
+  if (seconds < 60) return t('{0}s ago', seconds);
+  if (seconds < 3600) return t('{0}m ago', Math.round(seconds / 60));
+  if (seconds < 86400) return t('{0}h ago', Math.round(seconds / 3600));
+  return t('{0}d ago', Math.round(seconds / 86400));
 }
 
 /* ---------------- api ---------------- */
@@ -67,9 +67,10 @@ async function api(path, options = {}) {
     try { payload = JSON.parse(text); } catch { payload = text; }
   }
 
-  if (response.status === 401) {
+  // A rejected login has its own reason and no session to end.
+  if (response.status === 401 && path !== '/api/login') {
     showLogin();
-    throw new Error('Authentication required');
+    throw new Error(t('Your session has ended. Sign in again.'));
   }
 
   if (!response.ok) {
@@ -94,7 +95,7 @@ function toast(message, kind = '', action = null) {
   const dismiss = document.createElement('button');
   dismiss.className = 'close';
   dismiss.type = 'button';
-  dismiss.setAttribute('aria-label', 'Dismiss notification');
+  dismiss.setAttribute('aria-label', t('Dismiss notification'));
   dismiss.textContent = '×';
   el.appendChild(dismiss);
   region.appendChild(el);
@@ -135,7 +136,7 @@ function openModal(title, bodyHtml, onMount) {
       <dialog class="modal" aria-labelledby="modal-title">
         <div class="modal-head">
           <h3 id="modal-title">${esc(title)}</h3>
-          <button class="close" id="modal-close" aria-label="Close">×</button>
+          <button class="close" id="modal-close" aria-label="${t('Close')}">×</button>
         </div>
         <div class="modal-body">${bodyHtml}</div>
       </dialog>`;
@@ -166,19 +167,21 @@ function closeModal() {
 function fmtDuration(value) {
   if (!value) return '—';
 
-  if (value === '0s' || value === '0') return 'permanent';
+  if (value === '0s' || value === '0') return t('permanent');
+  if (value.startsWith('-')) return t('expired');
 
   const match = /^(?:(\d+)h)?(?:(\d+)m)?(?:([\d.]+)s)?$/.exec(value);
   if (!match) return value;
 
-  const [, hours, minutes, seconds] = match;
+  const [, hours, minutes, seconds] = match.map((part) => Number(part || 0));
+  if (hours >= 48) return `${Math.floor(hours / 24)}d${hours % 24 ? ` ${hours % 24}h` : ''}`;
   const parts = [];
 
-  if (hours && Number(hours) > 0) parts.push(`${hours}h`);
-  if (minutes && Number(minutes) > 0) parts.push(`${minutes}m`);
-  if (parts.length === 0 && seconds) parts.push(`${Math.round(Number(seconds))}s`);
+  if (hours > 0) parts.push(`${hours}h`);
+  if (minutes > 0) parts.push(`${minutes}m`);
+  if (parts.length === 0) parts.push(`${Math.round(seconds)}s`);
 
-  return parts.join('') || value;
+  return parts.join(' ');
 }
 
 function badge(value, cls = '') {
@@ -186,20 +189,21 @@ function badge(value, cls = '') {
 }
 
 function typeBadge(type) {
-  return badge(type || 'ban', type === 'ban' ? 'ban' : type === 'captcha' ? 'captcha' : '');
+  const kind = type || 'ban';
+  return badge(t(kind), kind === 'ban' ? 'ban' : kind === 'captcha' ? 'captcha' : '');
 }
 
 function spinner() {
-  return '<div class="empty" role="status"><span class="spinner" aria-hidden="true"></span><span class="sr-only">Loading…</span></div>';
+  return `<div class="empty" role="status"><span class="spinner" aria-hidden="true"></span><span class="sr-only">${t('Loading…')}</span></div>`;
 }
 
 function errorBox(message, retry = false) {
-  return `<div class="empty" role="alert"><p class="error-text">${esc(message)}</p>${retry ? '<button class="btn secondary" data-retry type="button">Try again</button>' : ''}</div>`;
+  return `<div class="empty" role="alert"><p class="error-text">${esc(message)}</p>${retry ? `<button class="btn secondary" data-retry type="button">${t('Try again')}</button>` : ''}</div>`;
 }
 
 function fmtNum(value) {
   const number = Number(value || 0);
-  return number.toLocaleString();
+  return number.toLocaleString(lang);
 }
 
 function flag(country) {
@@ -207,27 +211,10 @@ function flag(country) {
   return String.fromCodePoint(...[...country.toUpperCase()].map((ch) => 0x1F1E6 + ch.charCodeAt(0) - 65));
 }
 
-function shortID(value) {
-  if (!value) return '—';
-  return value.length > 16 ? `${value.slice(0, 8)}…${value.slice(-4)}` : value;
-}
-
-function statusBadge(active, activeText = 'online', inactiveText = 'offline') {
+function statusBadge(active, activeText = t('online'), inactiveText = t('offline')) {
   return active
     ? `<span class="badge ok">${esc(activeText)}</span>`
     : `<span class="badge">${esc(inactiveText)}</span>`;
-}
-
-function statCard(label, value, hint) {
-  return `<div class="card">
-    <div class="label">${esc(label)}</div>
-    <div class="value">${esc(value)}</div>
-    <div class="hint">${esc(hint)}</div>
-  </div>`;
-}
-
-function statPill(label, value, state = '') {
-  return `<span class="stat-pill"><span class="dot ${state}"></span><span class="stat-label">${esc(label)}</span><strong>${esc(value)}</strong></span>`;
 }
 
 /* ---------------- theme ---------------- */
@@ -274,8 +261,9 @@ function applySidebar(collapsed) {
   app?.classList.toggle('rail', collapsed);
   const button = $('#nav-collapse');
   if (button) {
-    button.setAttribute('aria-label', collapsed ? 'Expand sidebar' : 'Collapse sidebar');
-    button.title = collapsed ? 'Expand sidebar' : 'Collapse sidebar';
+    const label = collapsed ? t('Expand sidebar') : t('Collapse sidebar');
+    button.setAttribute('aria-label', label);
+    button.title = label;
     button.setAttribute('aria-expanded', String(!collapsed));
     $('use', button)?.setAttribute('href', collapsed ? '#i-expand' : '#i-collapse');
   }
@@ -379,7 +367,7 @@ $('#login-form').addEventListener('submit', async (event) => {
     if (!location.hash) history.replaceState(null, '', '#/dashboard');
     route();
   } catch (error) {
-    $('#login-error').textContent = error.message;
+    $('#login-error').textContent = t(error.message);
   } finally {
     button.disabled = false;
   }
@@ -402,7 +390,7 @@ const routes = {
   alerts: renderAlerts,
   decisions: renderDecisions,
   inspect: renderInspect,
-  geo: renderGeo,
+  geo: renderDashboard,
   infrastructure: renderInfrastructure,
   metrics: renderMetrics,
   allowlists: renderAllowlists,
@@ -411,11 +399,20 @@ const routes = {
   config: renderConfig,
 };
 
+// Pages without a menu entry of their own belong to one of these sections.
+const navSection = { geo: 'dashboard', infrastructure: 'system', metrics: 'system', config: 'system' };
+
+const pageTitles = {
+  dashboard: 'Overview', geo: 'Overview', alerts: 'Alerts', decisions: 'Decisions', inspect: 'IP address',
+  allowlists: 'Allowlists', hub: 'Hub', blocklist: 'Shared blocklist',
+  infrastructure: 'Health', metrics: 'Metrics', config: 'Configuration',
+};
+
 /* ---------------- command palette ---------------- */
 
 const paletteActions = [
-  { id: 'dashboard', label: 'Dashboard', hint: 'Overview', keywords: 'home overview start' },
-  { id: 'alerts', label: 'Alerts', hint: 'Detected scenarios', keywords: 'events detections' },
+  { id: 'dashboard', label: 'Overview', hint: 'Is protection running?', keywords: 'dashboard home start' },
+  { id: 'alerts', label: 'Alerts', hint: 'Detected attacks', keywords: 'events detections' },
   { id: 'decisions', label: 'Decisions', hint: 'Active bans', keywords: 'ban captcha unban' },
   { id: 'geo', label: 'Geo', hint: 'Origin map', keywords: 'map countries world' },
   { id: 'blocklist', label: 'Shared blocklist', hint: 'Decisions from the blocklist server', keywords: 'capi community shared' },
@@ -423,10 +420,11 @@ const paletteActions = [
   { id: 'allowlists', label: 'Allowlists', hint: 'Values that are never blocked', keywords: 'whitelist exempt allow' },
   { id: 'config', label: 'Configuration', hint: 'Edit files and reload', keywords: 'yaml edit reload' },
   { id: 'inspect', label: 'IP lookup', hint: 'Everything about one address', keywords: 'search ip lookup' },
-  { id: 'infrastructure', label: 'Infrastructure', hint: 'Machines and bouncers', keywords: 'agents bouncers' },
+  { id: 'infrastructure', label: 'Health', hint: 'Machines and bouncers', keywords: 'system infrastructure agents bouncers' },
   { id: 'metrics', label: 'Metrics', hint: 'Parsers, buckets, counters', keywords: 'prometheus stats' },
   { id: 'new-decision', label: 'Add decision', hint: 'Ban or captcha an address', keywords: 'ban block manual' },
   { id: 'theme', label: 'Toggle theme', hint: 'Light or dark', keywords: 'dark light appearance' },
+  { id: 'language', label: 'Switch language', hint: 'English or German', keywords: 'deutsch sprache' },
   { id: 'collapse', label: 'Collapse sidebar', hint: 'Icon rail or full width', keywords: 'rail expand sidebar' },
 ];
 
@@ -441,8 +439,8 @@ function matchPaletteActions(query, actions = paletteActions) {
   const scored = [];
 
   for (const action of actions) {
-    const label = action.label.toLowerCase();
-    const haystack = `${label} ${action.hint} ${action.keywords}`.toLowerCase();
+    const label = t(action.label).toLowerCase();
+    const haystack = `${label} ${t(action.hint)} ${action.label} ${action.hint} ${action.keywords}`.toLowerCase();
     if (!words.every((word) => haystack.includes(word))) continue;
 
     const labelHits = words.filter((word) => label.includes(word)).length;
@@ -466,15 +464,20 @@ function closePalette() {
 }
 
 function runPaletteAction(id) {
+  const action = paletteMatches.find((candidate) => candidate.id === id);
   closePalette();
+  if (action?.run) { action.run(); return; }
 
   switch (id) {
     case 'new-decision':
-      if (state.route !== 'decisions') location.hash = '#/decisions';
-      showDecisionForm('local', () => route());
+      // Stay on the current page: a hash change would close the form again.
+      showDecisionForm('local', refreshView);
       return;
     case 'theme':
       $('#theme-toggle')?.click();
+      return;
+    case 'language':
+      $('#lang-toggle')?.click();
       return;
     case 'collapse':
       $('#nav-collapse')?.click();
@@ -489,18 +492,19 @@ function runPaletteAction(id) {
 function drawPalette(query = '') {
   const list = $('#palette-list');
   if (!list) return;
-  paletteMatches = matchPaletteActions(query);
+  const addresses = addressActions(query);
+  paletteMatches = addresses.length ? addresses : matchPaletteActions(query);
   paletteIndex = Math.min(paletteIndex, Math.max(0, paletteMatches.length - 1));
 
   list.innerHTML = paletteMatches.length
-    ? paletteMatches.map((action, index) => `<li>
-        <button class="palette-item${index === paletteIndex ? ' active' : ''}" type="button"
+    ? paletteMatches.map((action, index) => `<li role="presentation">
+        <button class="palette-item${index === paletteIndex ? ' active' : ''}" type="button" role="option"
           data-palette-id="${esc(action.id)}" aria-selected="${index === paletteIndex}">
-          <span class="palette-label">${esc(action.label)}</span>
-          <span class="palette-hint">${esc(action.hint)}</span>
+          <span class="palette-label">${esc(t(action.label))}</span>
+          <span class="palette-hint">${esc(t(action.hint))}</span>
         </button>
       </li>`).join('')
-    : '<li class="palette-empty">Nothing matches</li>';
+    : `<li class="palette-empty">${t('Nothing found. Enter a page name or an IP address.')}</li>`;
 
   $$('[data-palette-id]', list).forEach((button, index) => {
     button.addEventListener('pointermove', () => {
@@ -517,13 +521,12 @@ function drawPalette(query = '') {
 
 function openPalette() {
   paletteIndex = 0;
-  openModal('Search', `
+  openModal(t('Search'), `
     <div class="palette">
       <input id="palette-input" type="search" autocomplete="off" spellcheck="false"
-        placeholder="Jump to a page or run a command" aria-label="Search pages and commands"
+        placeholder="${t('IP address, page or command')}" aria-label="${t('IP address, page or command')}"
         aria-controls="palette-list" role="combobox" aria-expanded="true">
-      <ul id="palette-list" class="palette-list" role="listbox" aria-label="Results"></ul>
-      <p class="hint palette-foot"><kbd>↑</kbd><kbd>↓</kbd> to move · <kbd>Enter</kbd> to run · <kbd>Esc</kbd> to close</p>
+      <ul id="palette-list" class="palette-list" role="listbox" aria-label="${t('Results')}"></ul>
     </div>`, (root) => {
     $('dialog', root).dataset.palette = 'true';
     const input = $('#palette-input', root);
@@ -543,8 +546,8 @@ function openPalette() {
       }
     });
     drawPalette('');
-    input.focus();
   });
+  $('#palette-input')?.focus();
 }
 
 window.addEventListener('keydown', (event) => {
@@ -557,7 +560,7 @@ window.addEventListener('keydown', (event) => {
 $('#palette-hint')?.addEventListener('click', openPalette);
 
 function discardConfigChanges() {
-  return !isDirty() || confirm('Discard unsaved changes?');
+  return !isDirty() || confirm(t('Discard unsaved changes?'));
 }
 
 document.addEventListener('click', handleConsoleAction);
@@ -572,7 +575,7 @@ function setNavOpen(open) {
   const wasOpen = sidebar?.classList.contains('nav-open');
   sidebar?.classList.toggle('nav-open', open);
   $('#nav-toggle')?.setAttribute('aria-expanded', String(open));
-  $('#nav-toggle')?.setAttribute('aria-label', open ? 'Close navigation' : 'Open navigation');
+  $('#nav-toggle')?.setAttribute('aria-label', open ? t('Close navigation') : t('Open navigation'));
   const scrim = $('#nav-scrim');
   if (scrim) {
     scrim.hidden = !open;
@@ -600,9 +603,9 @@ async function copyText(text) {
       document.execCommand('copy');
       area.remove();
     }
-    toast('Copied to clipboard', 'ok');
+    toast(t('Copied'), 'ok');
   } catch {
-    toast('Could not copy', 'error');
+    toast(t('Could not copy'), 'error');
   }
 }
 
@@ -639,7 +642,8 @@ $('#view').addEventListener('click', (event) => {
   if (allowlist) showAllowlist(allowlist.dataset.allowlist);
 });
 
-function route() {
+function route({ inPlace = false } = {}) {
+  if (inPlace && state.reload) { refreshInPlace(); return; }
   if (!discardConfigChanges()) {
     history.replaceState(null, '', state.hash || '#/config');
     return;
@@ -650,6 +654,7 @@ function route() {
   viewController = new AbortController();
   const signal = viewController.signal;
   closeModal();
+  state.reload = null;
   state.hash = location.hash || '#/dashboard';
   const name = (location.hash.replace(/^#\/?/, '') || 'dashboard').split('?')[0];
   state.route = routes[name] ? name : 'dashboard';
@@ -662,48 +667,225 @@ function route() {
   setNavOpen(false);
   if (navWasOpen) $('#nav-toggle').focus();
 
+  const section = navSection[state.route] || state.route;
   $$('#nav a').forEach((link) => {
-    link.classList.toggle('active', link.dataset.route === state.route);
-    if (link.dataset.route === state.route) link.setAttribute('aria-current', 'page');
+    link.classList.toggle('active', link.dataset.route === section);
+    if (link.dataset.route === section) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
   });
-  const label = $('#nav a.active')?.textContent?.trim() || 'Dashboard';
+  const label = t(pageTitles[state.route]);
   document.title = `${label} · CrowdSec`;
   const mobileTitle = $('#mobile-title');
   if (mobileTitle) mobileTitle.textContent = label;
 
   routes[state.route]().then(() => {
-    if (signal.aborted) return;
-    enhanceTables();
-    mountChartHover();
-    mountRefresh(state.cache.updatedAt || new Date().toISOString());
+    if (!signal.aborted) afterRender();
   }).catch((error) => {
     if (signal.aborted) return;
+    state.reload = null;
     $('#view').innerHTML = errorBox(error.message, true);
   });
+}
+
+function countryName(code) {
+  try { return new Intl.DisplayNames([lang], { type: 'region' }).of(code) || code; } catch { return code; }
+}
+
+function originName(origin) {
+  const names = { CAPI: t('Community'), lists: t('Lists'), crowdsec: t('Local'), cscli: t('Manual') };
+  return names[origin] || origin;
+}
+
+function kindName(kind) {
+  return { crowdsec: t('Logs'), waf: 'WAF', 'bot-detection': t('Bot detection'), cscli: t('Manual'), capi: t('Community') }[kind] || kind || '—';
+}
+
+function field(id, label, control) {
+  return `<div class="field"><label for="${id}">${label}</label>${control}</div>`;
+}
+
+function select(id, options) {
+  return `<select id="${id}">${options.map(([value, label, selected]) => `<option value="${esc(value)}"${selected ? ' selected' : ''}>${esc(label)}</option>`).join('')}</select>`;
+}
+
+function rangeLabel(range) {
+  return { '1h': t('Last hour'), '6h': t('Last 6 hours'), '24h': t('Last 24 hours'), '7d': t('Last 7 days'), '30d': t('Last 30 days') }[range] || range;
+}
+
+// One sentence that answers the page's question, then what to do about it.
+function statusBlock({ state: kind, title, detail }, actions = '') {
+  return `<section class="status status-${kind}" role="status">
+      <svg class="status-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-shield"/></svg>
+      <div class="status-text"><h3>${esc(title)}</h3>${detail ? `<p>${esc(detail)}</p>` : ''}</div>
+      ${actions ? `<div class="status-actions">${actions}</div>` : ''}
+    </section>`;
+}
+
+// An address in the search box is a question about that address, not a page.
+function addressActions(query) {
+  const address = parseAddress(query);
+  if (!address) return [];
+  const { value, scope } = address;
+  return [
+    scope === 'ip'
+      ? { id: 'lookup', label: t('Look up {0}', value), hint: t('Is it blocked, and why?'), run: () => openAddress(value) }
+      : { id: 'lookup', label: t('Decisions for {0}', value), hint: t('Covers the whole range'), run: () => { location.hash = `#/decisions?${new URLSearchParams({ range: value })}`; } },
+    { id: 'ban', label: t('Ban {0}', value), hint: t('Choose type and duration'), run: () => showDecisionForm('local', refreshView, value) },
+    { id: 'allow', label: t('Allow {0}', value), hint: t('Add to an allowlist'), run: () => allowAddress(value, {}) },
+  ];
+}
+
+function afterRender() {
+  enhanceTables();
+  mountChartHover();
+  mountRefresh(state.cache.updatedAt || new Date().toISOString());
+}
+
+// Reload the data under the current page: no blank screen, no lost scroll
+// position. A failure replaces the view, so stale data never looks current.
+function refreshInPlace() {
+  const signal = viewController.signal;
+  return Promise.resolve().then(() => state.reload({ inPlace: true })).then(() => {
+    if (!signal.aborted) afterRender();
+  }).catch((error) => {
+    if (signal.aborted) return;
+    state.reload = null;
+    $('#view').innerHTML = errorBox(error.message, true);
+    scheduleRefresh();
+  });
+}
+
+// After an action from a dialog or the search. The config editor may hold a draft.
+function refreshView() {
+  if (state.route !== 'config') route({ inPlace: true });
+}
+
+function systemHeader(subtitle, toolbar = '') {
+  const tabs = ['infrastructure', 'metrics', 'config'];
+  return `${pageHeader(t('System'), subtitle, toolbar)}
+    <nav class="tabs" aria-label="${t('System')}">${tabs.map((name) => `<a href="#/${name}"${state.route === name ? ' class="active" aria-current="page"' : ''}>${t(pageTitles[name])}</a>`).join('')}</nav>`;
+}
+
+// The console logs in as a machine too and its own ping counts as a heartbeat,
+// so only machines that reported an engine's details prove that logs are read.
+function isEngine(machine) {
+  return Boolean(machine.osname || machine.scenarios);
+}
+
+function protectionStatus(data) {
+  const sources = data.data_sources || {};
+  if (!data.lapi_reachable) {
+    return { state: 'bad', title: t('Protection is disrupted'), detail: t('The local API does not answer. New attacks are not stored and bouncers get no new decisions.'), link: 'infrastructure', action: t('Check the system') };
+  }
+  if (sources.machines === false || sources.bouncers === false) {
+    return { state: 'unknown', title: t('Protection status is unknown'), detail: t('Engines and bouncers cannot be read. Set data.db_path in webui.yaml to the CrowdSec database.'), link: 'infrastructure', action: t('Check the system') };
+  }
+  const cutoff = new Date(data.generated_at).getTime() - 5 * 60 * 1000;
+  const engines = (data.machines.items || []).filter((machine) => isEngine(machine) && new Date(machine.last_heartbeat || 0).getTime() > cutoff).length;
+  if (engines === 0 && !sources.metrics) {
+    return { state: 'bad', title: t('Attacks are not being detected'), detail: t('No engine has reported in the last 5 minutes.'), link: 'infrastructure', action: t('Check the system') };
+  }
+  if (data.bouncers.total === 0) {
+    return { state: 'warn', title: t('Attacks are detected but not blocked'), detail: t('No bouncer is connected. Add one with: cscli bouncers add <name>'), link: 'infrastructure', action: t('Check the system') };
+  }
+  if (data.bouncers.active === 0) {
+    return { state: 'warn', title: t('Blocks may not be enforced'), detail: t('No bouncer has fetched decisions in the last 5 minutes.'), link: 'infrastructure', action: t('Check the system') };
+  }
+  if (data.health?.blocklist?.state === 'unavailable') {
+    return { state: 'warn', title: t('Protection is running, the shared blocklist is not'), detail: data.health.blocklist.detail, link: 'infrastructure', action: t('Check the system') };
+  }
+  return { state: 'ok', title: t('Protection is running'), detail: t('The engine detects attacks. Bouncers active in the last 5 minutes: {0}.', data.bouncers.active) };
+}
+
+function changeText(current, before) {
+  if (!before) return '';
+  const change = Math.round(((current - before) / before) * 100);
+  if (change === 0) return t('as many as before');
+  return change > 0 ? t('{0}% more than before', change) : t('{0}% fewer than before', -change);
+}
+
+function figure(label, value, hint = '', href = '') {
+  const body = `<span class="figure-value">${esc(value)}</span><span class="figure-label">${esc(label)}</span>${hint ? `<span class="hint">${esc(hint)}</span>` : ''}`;
+  return href ? `<a class="figure" href="${esc(href)}">${body}</a>` : `<div class="figure">${body}</div>`;
+}
+
+function dashboardBody(data) {
+  const alertsOk = data.data_sources.alerts !== false;
+  const decisionsOk = data.data_sources.decisions !== false;
+  const unavailable = `<div class="empty">${t('Alert data is unavailable')}</div>`;
+  const { alerts } = data;
+  const timeline = alerts.timeline || [];
+  const status = protectionStatus(data);
+  const previous = data.previous_alerts;
+  const since = new URLSearchParams({ since: state.range });
+
+  return `
+    <div class="watch">
+      ${statusBlock(status, status.link ? `<a class="btn secondary" href="#/${status.link}">${esc(status.action)}</a>` : '')}
+      <div class="figures">
+        ${figure(t('Alerts'), alertsOk ? fmtNum(alerts.total) : '—', alertsOk ? changeText(alerts.total, previous?.Total) : '', `#/alerts?${since}`)}
+        ${figure(t('Attacking addresses'), alertsOk ? fmtNum(alerts.unique_sources) : '—', alertsOk ? changeText(alerts.unique_sources, previous?.UniqueSources) : '')}
+        ${figure(t('Active decisions'), decisionsOk ? fmtNum(data.decisions.total) : '—', decisionsOk && data.decisions.simulated ? t('{0} simulated', fmtNum(data.decisions.simulated)) : '', '#/decisions')}
+      </div>
+      <div class="watch-chart">
+        ${alertsOk ? renderStackedChart(timeline, alerts.timeline_scenarios) : unavailable}
+        ${timeline.length ? `<div class="chart-legend"><span>${chartTime(timeline[0].time)}</span><span>${chartTime(timeline[timeline.length - 1].time)}</span></div>` : ''}
+      </div>
+    </div>
+
+    ${renderOnboarding(data)}
+
+    <section class="block">
+      <h3>${t('Where attacks come from')}</h3>
+      <div class="map-split">
+        <div class="map-canvas">${alertsOk ? renderWorldMap(alerts.geo, alerts.by_country) : unavailable}</div>
+        <div class="map-side">${alertsOk && alerts.by_country?.length ? renderCountryList(alerts.by_country) : ''}</div>
+      </div>
+    </section>
+
+    <div class="grid-3">
+      ${section(t('What attackers try'), renderBarList(alerts.by_scenario, ['alerts', 'scenario']))}
+      ${section(t('Networks'), renderBarList(alerts.by_as))}
+      ${section(t('Where decisions come from'), renderBarList(data.decisions.by_origin, ['decisions', 'origin'], originName))}
+    </div>
+
+    <section class="block">
+      <div class="block-head"><h3>${t('Latest alerts')}</h3><a href="#/alerts">${t('Show all')}</a></div>
+      <div class="table-wrap">${data.data_sources.recent_alerts === false ? unavailable : renderAlertsTable(data.recent_alerts, true)}</div>
+    </section>`;
+}
+
+// Common filters stay visible, the rest folds away. The chips below name every
+// set filter, so the folded part never hides why a list is short.
+function filterBar(id, common, more = '') {
+  return `<form class="filter-bar" id="${id}">
+      ${common}
+      <button class="btn secondary" type="submit">${t('Apply')}</button>
+      ${more ? `<details class="more-filters"><summary>${t('More filters')}</summary><div class="form-grid">${more}</div></details>` : ''}
+    </form>`;
+}
+
+function mountFilterBar(id, load) {
+  $(`#${id}`)?.addEventListener('submit', (event) => { event.preventDefault(); load(); });
+  $(`#${id}`)?.addEventListener('change', (event) => { if (event.target.tagName === 'SELECT') load(); });
+}
+
+function updateFilterChips(kind) {
+  const box = $(`#${kind}-chips`);
+  if (box) box.innerHTML = filterChips(kind);
 }
 
 /* ---------------- shared building blocks ---------------- */
 
 function pageHeader(title, subtitle, toolbar = '') {
   return `<div class="page-header">
-      <div><h2>${esc(title)}</h2><p>${esc(subtitle)}</p></div>
-      ${toolbar ? `<div class="toolbar">${toolbar}</div>` : ''}
+      <div><h2>${esc(title)}</h2>${subtitle ? `<p>${esc(subtitle)}</p>` : ''}</div>
+      <div class="toolbar">${toolbar}</div>
     </div>`;
 }
 
-function section(title, body, extra = '') {
-  return `<div class="panel${extra ? ` ${extra}` : ''}">
-      <div class="panel-head"><h3>${esc(title)}</h3></div>
-      <div class="panel-body">${body}</div>
-    </div>`;
-}
-
-function disclosure(title, body, hint = '') {
-  return `<details class="panel disclosure">
-      <summary><span>${esc(title)}</span>${hint ? `<span class="hint">${esc(hint)}</span>` : ''}</summary>
-      <div class="panel-body">${body}</div>
-    </details>`;
+function section(title, body) {
+  return `<section class="block"><h3>${esc(title)}</h3>${body}</section>`;
 }
 
 /* ---------------- dashboard ---------------- */
@@ -712,183 +894,36 @@ async function renderDashboard() {
   const view = $('#view');
 
   view.innerHTML = `
-    ${pageHeader('Dashboard', 'Everything your Security Engine knows right now.', `
-      <span class="pill" id="lapi-pill"><span class="dot off"></span> Local API</span>
-      <select id="range" aria-label="Time range">
-        ${['1h', '6h', '24h', '7d', '30d'].map((r) => `<option value="${r}" ${r === state.range ? 'selected' : ''}>Last ${r}</option>`).join('')}
+    ${pageHeader(t('Overview'), '', `
+      <select id="range" aria-label="${t('Period')}">
+        ${['1h', '6h', '24h', '7d', '30d'].map((r) => `<option value="${r}" ${r === state.range ? 'selected' : ''}>${rangeLabel(r)}</option>`).join('')}
       </select>`)}
     <div id="dashboard-body">${spinner()}</div>`;
 
   $('#range').addEventListener('change', (event) => {
     state.range = event.target.value;
-    route();
+    route({ inPlace: true });
   });
 
-  const data = await api(`/api/overview?since=${encodeURIComponent(state.range)}`);
-  state.cache.overview = data;
-  state.cache.updatedAt = data.generated_at;
-
-  const metrics = data.metrics;
-  const db = data.data_sources.db;
-
-  $('#lapi-pill').innerHTML = data.lapi_reachable
-    ? '<span class="dot"></span> Local API'
-    : '<span class="dot off"></span> Local API unreachable';
-
-  const ko = metrics && metrics.parser_hits > 0 && (!metrics.present || metrics.present.cs_parser_hits_ko_total)
-    ? ((metrics.parser_ko / metrics.parser_hits) * 100).toFixed(1) + '% unparsed'
-    : '';
-
-  const alertsOk = data.data_sources.alerts !== false;
-  const decisionsOk = data.data_sources.decisions !== false;
-  const previous = data.previous_alerts;
-  const delta = (current, before) => {
-    if (!before) return current > 0 ? '<span class="delta up">new</span>' : '';
-    const change = ((current - before) / before) * 100;
-    if (!Number.isFinite(change)) return '';
-    if (Math.abs(change) < 1) return '<span class="delta flat">±0%</span>';
-    const up = change > 0;
-    return `<span class="delta ${up ? 'up' : 'down'}">${up ? '▲' : '▼'} ${Math.abs(change).toFixed(0)}%</span>`;
-  };
-
-  const situation = `
-    <div class="situation">
-      <div class="card">
-        <div class="label">Alerts · last ${esc(state.range)}</div>
-        <div class="value">${alertsOk ? fmtNum(data.alerts.total) : '—'}</div>
-        <div class="hint">${alertsOk ? `${fmtNum(data.alerts.events)} events ${delta(data.alerts.total, previous?.Total)}` : 'unavailable'}</div>
-      </div>
-      <div class="card">
-        <div class="label">Unique sources</div>
-        <div class="value">${alertsOk ? fmtNum(data.alerts.unique_sources) : '—'}</div>
-        <div class="hint">${alertsOk ? `distinct IPs ${delta(data.alerts.unique_sources, previous?.UniqueSources)}` : 'unavailable'}</div>
-      </div>
-      <div class="card">
-        <div class="label">Active decisions</div>
-        <div class="value">${decisionsOk ? fmtNum(data.decisions.total) : '—'}</div>
-        <div class="hint">${decisionsOk ? `${fmtNum(data.decisions.simulated)} simulated` : 'unavailable'}</div>
-      </div>
-    </div>`;
-
-  const strip = `
-    <div class="stat-strip">
-      ${statPill('Machines', data.data_sources.machines === false ? '—' : `${data.machines.online}/${data.machines.total}`, data.machines.online > 0 ? 'ok' : 'off')}
-      ${statPill('Bouncers', data.data_sources.bouncers === false ? '—' : `${data.bouncers.active}/${data.bouncers.total}`, data.bouncers.active > 0 ? 'ok' : 'off')}
-      ${data.blocklist ? statPill('Blocklist', fmtNum(data.blocklist.active_decisions), 'ok') : ''}
-      ${metrics ? statPill('Parser input', metricNumber(metrics, 'parser_hits', 'cs_parser_hits_total'), ko ? 'warn' : 'ok') : ''}
-    </div>`;
-
-  const onboarding = renderOnboarding(data);
-
-  const metricsPanels = metrics
-    ? `<div class="grid-2">
-        ${section('Top parsers', renderBarList(metrics.top_nodes))}
-        ${section('Top buckets', renderBarList(metrics.top_buckets))}
-      </div>`
-    : `<div class="panel"><div class="panel-body">
-         <span class="hint">Prometheus metrics are not reachable. Enable <code>prometheus</code> in <code>config.yaml</code> and set <code>data.metrics_url</code> in the cswebui config.</span>
-       </div></div>`;
-
-  $('#dashboard-body').innerHTML = `
-    ${onboarding}
-    ${situation}
-    ${strip}
-
-    <div class="panel">
-      <div class="panel-head"><h3>Alerts over time</h3><span class="hint">${esc(state.range)} · by scenario</span></div>
-      <div class="panel-body">
-        ${alertsOk ? renderStackedChart(data.alerts.timeline, data.alerts.timeline_scenarios) : '<div class="empty">Alert data unavailable</div>'}
-        <div class="chart-legend"><span>${data.alerts.timeline.length ? chartTime(data.alerts.timeline[0].time) : ''}</span><span>peak ${fmtNum(Math.max(0, ...data.alerts.timeline.map((point) => point.count)))}</span><span>${data.alerts.timeline.length ? chartTime(data.alerts.timeline[data.alerts.timeline.length - 1].time) : ''}</span></div>
-      </div>
-    </div>
-
-    <div class="panel map-panel">
-      <div class="panel-head"><h3>Where attacks come from</h3><span class="hint">GeoIP, last ${esc(state.range)}</span></div>
-      <div class="panel-body map-split">
-        <div class="map-canvas">${alertsOk ? renderWorldMap(data.alerts.geo, data.alerts.by_country) : '<div class="empty">Alert data unavailable</div>'}</div>
-        <div class="map-side">${alertsOk ? renderCountryList(data.alerts.by_country) : ''}</div>
-      </div>
-    </div>
-
-    <div class="grid-2">
-      ${section('Alerts by scenario', renderDonut(data.alerts.by_scenario, { total: data.alerts.total, unit: 'alerts' }))}
-      ${section('Decisions by origin', renderDonut(data.decisions.by_origin, { total: data.decisions.total, unit: 'decisions' }))}
-    </div>
-
-    <div class="panel">
-      <div class="panel-head"><h3>When the active bans lapse</h3><span class="hint">time until expiry</span></div>
-      <div class="panel-body" id="expiry-body">${spinner()}</div>
-    </div>
-
-    <div class="panel">
-      <div class="panel-head"><h3>Recent alerts</h3><a href="#/alerts">Show all</a></div>
-      <div class="table-wrap">${data.data_sources.recent_alerts === false ? '<div class="empty">Recent alerts unavailable</div>' : renderAlertsTable(data.recent_alerts, true)}</div>
-    </div>
-
-    ${disclosure('More detail', `
-      ${renderHealth(data)}
-      <div class="grid-2">
-        ${section('Top AS', renderBarList(data.alerts.by_as))}
-        ${section('Metrics', metrics ? `<dl class="kv">
-            <dt>Parser hits</dt><dd>${metricNumber(metrics, 'parser_hits', 'cs_parser_hits_total')}</dd>
-            <dt>Unparsed</dt><dd>${metricNumber(metrics, 'parser_ko', 'cs_parser_hits_ko_total')}${ko ? ` · ${ko}` : ''}</dd>
-            <dt>Active buckets</dt><dd>${metricNumber(metrics, 'buckets_current', 'cs_buckets')}</dd>
-            <dt>LAPI requests</dt><dd>${metricNumber(metrics, 'lapi_requests', 'cs_lapi_route_requests_total')}</dd>
-          </dl>` : '<span class="hint">Metrics unavailable</span>')}
-      </div>
-      <div class="grid-2">
-        <div class="panel m0">
-          <div class="panel-head"><h3>Machines</h3><a href="#/infrastructure">Details</a></div>
-          ${data.data_sources.machines === false ? '<div class="empty">Machine data unavailable</div>' : renderMachinesTable(data.machines.items.slice(0, 6))}
-        </div>
-        <div class="panel m0">
-          <div class="panel-head"><h3>Bouncers</h3><a href="#/infrastructure">Details</a></div>
-          ${data.data_sources.bouncers === false ? '<div class="empty">Bouncer data unavailable</div>' : renderBouncersTable(data.bouncers.items.slice(0, 6))}
-        </div>
-      </div>
-      ${metricsPanels}
-    `, metrics ? '' : 'metrics offline')}
-
-    ${!db ? '<p class="hint mt-16">LAPI database not readable: machine/bouncer and geo aggregates are limited. Set <code>data.db_path</code>.</p>' : ''}`;
-
-  // The expiry horizon needs the decision list, which the overview does not
-  // carry; load it separately and keep the panel honest about failures.
-  api('/api/decisions?limit=5000')
-    .then((decisions) => {
-      const body = $('#expiry-body');
-      if (!body?.isConnected) return;
-      body.innerHTML = renderExpiryHorizon(decisions.decisions || [])
-        + ((decisions.decisions || []).length >= 5000
-          ? '<p class="hint mt-16">Based on the 5,000 most recent decisions; retrieval limit reached.</p>'
-          : '');
-    })
-    .catch((error) => {
-      if (error.name === 'AbortError') return;
-      const body = $('#expiry-body');
-      if (body?.isConnected) body.innerHTML = errorBox(error.message, true);
+  const load = async () => {
+    const range = state.range;
+    const data = await api(`/api/overview?since=${encodeURIComponent(range)}`);
+    // A slower answer for the previous period must not replace the current one.
+    if (range !== state.range) return;
+    state.cache.updatedAt = data.generated_at;
+    $('#dashboard-body').innerHTML = dashboardBody(data);
+    $('#onboarding-dismiss')?.addEventListener('click', () => {
+      try { localStorage.setItem('cswebui.onboarding.dismissed', '1'); } catch { /* ignore */ }
+      $('#onboarding')?.remove();
     });
-
-  $('#onboarding-dismiss')?.addEventListener('click', () => {
-    try { localStorage.setItem('cswebui.onboarding.dismissed', '1'); } catch { /* ignore */ }
-    $('#onboarding')?.remove();
-  });
+  };
+  state.reload = load;
+  await load();
 }
 
-// Filters stay collapsed until something is set: they were the largest block on
-// every list page, and most visits never touch them.
+const decisionOrigins = ['crowdsec', 'cscli', 'CAPI', 'lists'];
+
 const filterNoise = { alerts: ['limit', 'include_capi'], decisions: ['limit'], blocklist: ['limit'] };
-
-function activeFilterCount(kind) {
-  const noise = filterNoise[kind] || [];
-  return Object.keys(state.filters[kind] || {}).filter((key) => !noise.includes(key)).length;
-}
-
-function filterPanelOpen(kind) {
-  const count = activeFilterCount(kind);
-  return `<details class="panel filters" data-filters="${kind}"${count ? ' open' : ''}>
-    <summary><span>Filters</span><span class="filter-count">${count ? `${count} active` : ''}</span></summary>
-    <div class="panel-body">`;
-}
 
 const filterLabels = {
   scenario: 'Scenario', ip: 'IP', value: 'Value', contains: 'Contains', origin: 'Origin',
@@ -902,30 +937,19 @@ const filterLabels = {
 function filterChips(kind) {
   const chips = activeFilterChips(kind);
   if (chips.length === 0) return '';
+  const shown = (key, value) => (value === 'true' ? t('yes') : value === 'false' ? t('no')
+    : key === 'since' ? rangeLabel(value) : key === 'origin' ? originName(value) : value);
 
-  return `<div class="filter-chips" data-chips="${kind}">
-    ${chips.map(({ key, value }) => `<button class="chip chip-removable" type="button"
+  return `<div class="filter-chips">
+    ${chips.map(({ key, value }) => `<button class="chip-removable" type="button"
       data-remove-filter="${esc(key)}" data-filter-kind="${esc(kind)}"
-      aria-label="Remove filter ${esc(filterLabels[key] || key)}: ${esc(value)}">
-      <span class="chip-key">${esc(filterLabels[key] || key)}</span>
-      <span class="chip-value">${esc(value === 'true' ? 'yes' : value === 'false' ? 'no' : value)}</span>
+      aria-label="${esc(t('Remove filter {0}: {1}', t(filterLabels[key] || key), shown(key, value)))}">
+      <span class="chip-key">${esc(t(filterLabels[key] || key))}</span>
+      <span class="chip-value">${esc(shown(key, value))}</span>
       <span class="chip-x" aria-hidden="true">×</span>
     </button>`).join('')}
-    <button class="chip chip-clear" type="button" data-filter-kind="${esc(kind)}" data-clear-filters>Clear all</button>
+    <button class="chip-clear" type="button" data-filter-kind="${esc(kind)}" data-clear-filters>${t('Clear all')}</button>
   </div>`;
-}
-
-function filterPanelClose() {
-  return '</div></details>';
-}
-
-function updateFilterBadge(kind) {
-  const box = $(`[data-filters="${kind}"]`);
-  if (!box) return;
-  const count = activeFilterCount(kind);
-  const badgeEl = $('.filter-count', box);
-  if (badgeEl) badgeEl.textContent = count ? `${count} active` : '';
-  box.toggleAttribute('open', count > 0);
 }
 
 // The checklist disappears once every step is done, or when dismissed.
@@ -933,15 +957,15 @@ function renderOnboarding(data) {
   let dismissed = false;
   try { dismissed = localStorage.getItem('cswebui.onboarding.dismissed') === '1'; } catch { /* ignore */ }
   const steps = [
-    { done: data.lapi_reachable, text: 'Engine reachable', hint: 'Local API answers' },
-    { done: (data.machines?.total || 0) > 0, text: 'Engine registered', hint: 'cscli machines add' },
-    { done: (data.bouncers?.total || 0) > 0, text: 'Bouncer connected', hint: 'cscli bouncers add <name>' },
-    { done: (data.alerts?.by_country?.length || 0) > 0, text: 'GeoIP enrichment active', hint: 'install crowdsecurity/geoip-enrich' },
+    { done: data.lapi_reachable, text: t('Local API reachable'), hint: 'cscli lapi status' },
+    { done: (data.machines?.total || 0) > 0, text: t('Engine registered'), hint: 'cscli machines add' },
+    { done: (data.bouncers?.total || 0) > 0, text: t('Bouncer connected'), hint: 'cscli bouncers add <name>' },
+    { done: !data.alerts?.total || (data.alerts?.by_country?.length || 0) > 0, text: t('Countries are resolved'), hint: 'cscli parsers install crowdsecurity/geoip-enrich' },
   ];
-  const open = steps.filter((step) => !step.done);
-  if (dismissed || open.length === 0) return '';
+  // Without the database nothing is known about engines and bouncers.
+  if (dismissed || data.data_sources?.machines === false || steps.every((step) => step.done)) return '';
   return `<div class="panel onboarding" id="onboarding">
-    <div class="panel-head"><h3>Finish the setup</h3><button class="close" type="button" id="onboarding-dismiss" aria-label="Dismiss checklist">×</button></div>
+    <div class="panel-head"><h3>${t('Finish the setup')}</h3><button class="close" type="button" id="onboarding-dismiss" aria-label="${t('Dismiss checklist')}">×</button></div>
     <div class="panel-body">
       <ul>${steps.map((step) => `<li class="${step.done ? 'done' : ''}"><span class="tick">${step.done ? '✓' : '○'}</span><span>${esc(step.text)}</span>${step.done ? '' : `<code>${esc(step.hint)}</code>`}</li>`).join('')}</ul>
     </div>
@@ -949,63 +973,17 @@ function renderOnboarding(data) {
 }
 
 function renderCountryList(items) {
-  if (!items || items.length === 0) {
-    return '<div class="empty">No geo data (enable GeoIP in the engine)</div>';
-  }
-
-  return `<div class="bar-list">${items.map((item) => `
-    <div class="bar-row">
-      <span class="name"><span class="flag">${flag(item.name)}</span> ${esc(item.name)}</span>
-      <span class="count">${fmtNum(item.count)}</span>
-      <div class="bar-track"><div class="bar-fill" style="width:${Math.max(2, (item.count / items[0].count) * 100)}%"></div></div>
-    </div>`).join('')}</div>`;
-}
-
-function renderMachinesTable(machines) {
-  if (!machines || machines.length === 0) {
-    return `<div class="empty"><p>No machines registered yet.</p>
-      <button class="btn secondary" type="button" data-copy="cscli machines add my-engine --auto">Copy: cscli machines add …</button></div>`;
-  }
-
-  const cutoff = Date.now() - 5 * 60 * 1000;
-
-  return `<div class="table-wrap"><table>
-    <thead><tr><th>Machine</th><th>Version</th><th>OS</th><th>Last seen</th><th>Status</th></tr></thead>
-    <tbody>${machines.map((machine) => `
-      <tr>
-        <td class="mono" title="${esc(machine.machine_id)}">${esc(shortID(machine.machine_id))}</td>
-        <td class="mono">${esc(machine.version || '—')}</td>
-        <td>${esc([machine.osname, machine.osversion].filter(Boolean).join(' ') || '—')}</td>
-        <td data-sort="${sortDate(machine.last_heartbeat)}" title="${esc(machine.last_heartbeat || '')}">${machine.last_heartbeat ? relTime(machine.last_heartbeat) : 'never'}</td>
-        <td>${statusBadge(machine.last_heartbeat && new Date(machine.last_heartbeat).getTime() > cutoff, 'online', 'idle')}</td>
-      </tr>`).join('')}</tbody></table></div>`;
-}
-
-function renderBouncersTable(bouncers) {
-  if (!bouncers || bouncers.length === 0) {
-    return `<div class="empty"><p>No bouncer connected yet.</p>
-      <button class="btn secondary" type="button" data-copy="cscli bouncers add my-bouncer">Copy: cscli bouncers add …</button></div>`;
-  }
-
-  return `<div class="table-wrap"><table>
-    <thead><tr><th>Name</th><th>Type</th><th>Version</th><th>Last pull</th></tr></thead>
-    <tbody>${bouncers.map((bouncer) => `
-      <tr>
-        <td class="mono">${esc(bouncer.name)}</td>
-        <td>${esc(bouncer.type || '—')}</td>
-        <td class="mono">${esc(bouncer.version || '—')}</td>
-        <td data-sort="${sortDate(bouncer.last_pull)}">${bouncer.last_pull ? relTime(bouncer.last_pull) : 'never'}</td>
-      </tr>`).join('')}</tbody></table></div>`;
+  return renderBarList(items, null, (code) => `${flag(code)}\u2002${countryName(code)}`);
 }
 
 function chartTime(iso) {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return '';
-  return date.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  return date.toLocaleString(lang, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 }
 
 function renderChart(points) {
-  if (!points || points.length === 0) return '<div class="empty">No data</div>';
+  if (!points || points.length === 0) return `<div class="empty">${t('No data')}</div>`;
 
   const width = 800;
   const height = 170;
@@ -1028,7 +1006,7 @@ function renderChart(points) {
 
   return `
     <div class="chart-frame" data-chart>
-      <svg class="chart" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" role="img" aria-label="Alerts over time" tabindex="0">
+      <svg class="chart" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" role="img" aria-label="${t('Alerts over time')}" tabindex="0">
         <defs>
           <linearGradient id="chart-fill" x1="0" y1="0" x2="0" y2="1">
             <stop offset="0%" stop-color="var(--accent)" stop-opacity="0.28"/>
@@ -1133,7 +1111,7 @@ function mountChartHover(root = $('#view')) {
         .slice(0, 4)
         .map(([name, count]) => `<span class="tip-band"><span>${esc(name)}</span><strong>${fmtNum(count)}</strong></span>`)
         .join('');
-      tip.innerHTML = `<strong>${fmtNum(sample.count)}</strong> alert(s)<span>${esc(chartTime(sample.time))}</span>${bands ? `<span class="tip-bands">${bands}</span>` : ''}`;
+      tip.innerHTML = `<strong>${fmtNum(sample.count)}</strong> ${t('alerts')}<span>${esc(chartTime(sample.time))}</span>${bands ? `<span class="tip-bands">${bands}</span>` : ''}`;
       // Keep the tooltip inside the frame: the panel clips its overflow, so a
       // tooltip above the first row would lose its top edge.
       const ratio = sample.x / viewWidth;
@@ -1177,23 +1155,26 @@ function mountChartHover(root = $('#view')) {
 }
 
 // Palettes carry meaning only through the legend: never colour-only encoding.
-const seriesColors = ['var(--c1)', 'var(--c2)', 'var(--c3)', 'var(--c4)', 'var(--c5)', 'var(--c6)'];
-
-function colorFor(index) {
-  return seriesColors[index % seriesColors.length];
-}
+const seriesColors = ['var(--c1)', 'var(--c2)', 'var(--c3)', 'var(--c4)', 'var(--c5)'];
 
 // Rounded stacked bands. Gaps between bands come from the surface colour, so
 // the chart reads on both themes without a per-theme asset.
 function renderStackedChart(points, series) {
-  if (!points || points.length === 0) return '<div class="empty">No data</div>';
-  const labels = (series || []).map((item) => item.name);
-  if (labels.length === 0) return renderChart(points);
+  if (!points || points.length === 0) return `<div class="empty">${t('No data')}</div>`;
+  const names = (series || []).map((item) => item.name);
+  if (names.length === 0) return renderChart(points);
+
+  // A colour never stands for two scenarios: whatever has none is one grey band.
+  const labels = names.filter((name) => name !== 'other').slice(0, seriesColors.length);
+  if (names.length > labels.length) labels.push('other');
+  const color = (label, index) => (label === 'other' ? 'var(--c-other)' : seriesColors[index]);
+  const valueOf = (point, label) => (label !== 'other' ? point.breakdown?.[label] || 0
+    : Object.entries(point.breakdown || {}).reduce((sum, [name, count]) => sum + (labels.includes(name) && name !== 'other' ? 0 : count), 0));
 
   const width = 800;
   const height = 170;
   const pad = 8;
-  const totals = points.map((point) => labels.reduce((sum, label) => sum + (point.breakdown?.[label] || 0), 0));
+  const totals = points.map((point) => labels.reduce((sum, label) => sum + valueOf(point, label), 0));
   const max = Math.max(1, ...totals, ...points.map((point) => point.count));
   const step = points.length > 1 ? (width - pad * 2) / (points.length - 1) : 0;
   const barWidth = Math.max(1.5, step * 0.62);
@@ -1203,21 +1184,15 @@ function renderStackedChart(points, series) {
     let y = height - pad;
 
     const segments = labels.map((label, band) => {
-      const value = point.breakdown?.[label] || 0;
+      const value = valueOf(point, label);
       if (value <= 0) return '';
       const h = (value / max) * (height - pad * 2);
       y -= h;
-      return `<rect x="${x.toFixed(2)}" y="${y.toFixed(2)}" width="${barWidth.toFixed(2)}" height="${h.toFixed(2)}" fill="${colorFor(band)}" rx="1"/>`;
+      return `<rect x="${x.toFixed(2)}" y="${y.toFixed(2)}" width="${barWidth.toFixed(2)}" height="${h.toFixed(2)}" fill="${color(label, band)}" rx="1"/>`;
     }).join('');
 
     return segments;
   }).join('');
-
-  const line = points.map((point, index) => {
-    const x = pad + index * step;
-    const y = height - pad - (point.count / max) * (height - pad * 2);
-    return `${index === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`;
-  }).join(' ');
 
   const grid = [0.25, 0.5, 0.75].map((ratio) => {
     const y = (height - pad) - ratio * (height - pad * 2);
@@ -1226,63 +1201,20 @@ function renderStackedChart(points, series) {
 
   return `
     <div class="chart-frame" data-chart>
-      <svg class="chart" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" role="img" aria-label="Alerts over time by scenario" tabindex="0">
+      <svg class="chart" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" role="img" aria-label="${t('Alerts over time by scenario')}" tabindex="0">
         ${grid}
         <g class="chart-bars">${bars}</g>
-        <path d="${line}" fill="none" stroke="var(--text-soft)" stroke-opacity="0.45" stroke-width="1.4" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>
         <g class="chart-hover" data-visible="false">
           <line class="chart-crosshair" x1="-10" y1="-10" x2="-10" y2="-10" vector-effect="non-scaling-stroke"/>
         </g>
       </svg>
       <output class="chart-tip" hidden></output>
     </div>
-    <ul class="chart-legend-series">${labels.map((label, index) => `<li><span class="swatch" style="background:${colorFor(index)}"></span>${esc(label)}</li>`).join('')}</ul>
+    <ul class="chart-legend-series">${labels.map((label, index) => `<li><span class="swatch" style="background:${color(label, index)}"></span>${esc(label === 'other' ? t('Other') : label)}</li>`).join('')}</ul>
     <script type="application/json" class="chart-data">${JSON.stringify(points.map((point, index) => ({
       x: pad + index * step, y: height - pad - (point.count / max) * (height - pad * 2),
       count: point.count, time: point.time, breakdown: point.breakdown || {},
     }))).replace(/</g, '\\u003c')}</script>`;
-}
-
-// Donut: proportions at a glance, with the label list as the accessible twin.
-function renderDonut(items, { total = null, unit = 'alerts' } = {}) {
-  if (!items || items.length === 0) return '<div class="empty">No data</div>';
-
-  const sum = total ?? items.reduce((acc, item) => acc + item.count, 0);
-  if (sum <= 0) return '<div class="empty">No data</div>';
-
-  const radius = 52;
-  const stroke = 18;
-  const circumference = 2 * Math.PI * radius;
-  let offset = 0;
-
-  const arcs = items.map((item, index) => {
-    const share = item.count / sum;
-    const length = share * circumference;
-    const dash = `${Math.max(0, length - 1.5).toFixed(2)} ${(circumference - length + 1.5).toFixed(2)}`;
-    const arc = `<circle class="donut-arc" cx="70" cy="70" r="${radius}" fill="none"
-      stroke="${colorFor(index)}" stroke-width="${stroke}" stroke-dasharray="${dash}"
-      stroke-dashoffset="${(-offset).toFixed(2)}" transform="rotate(-90 70 70)"><title>${esc(item.name)}: ${fmtNum(item.count)}</title></circle>`;
-    offset += length;
-    return arc;
-  }).join('');
-
-  return `
-    <div class="donut">
-      <svg viewBox="0 0 140 140" role="img" aria-label="${fmtNum(sum)} ${esc(unit)} by category">
-        <circle cx="70" cy="70" r="${radius}" fill="none" stroke="var(--bg-deep)" stroke-width="${stroke}"/>
-        ${arcs}
-        <text class="donut-total" x="70" y="68" text-anchor="middle">${fmtNum(sum)}</text>
-        <text class="donut-unit" x="70" y="84" text-anchor="middle">${esc(unit)}</text>
-      </svg>
-      <ul class="donut-legend">
-        ${items.map((item, index) => `<li>
-          <span class="swatch" style="background:${colorFor(index)}"></span>
-          <span class="donut-name" title="${esc(item.name)}">${esc(item.name)}</span>
-          <span class="donut-share">${((item.count / sum) * 100).toFixed(0)}%</span>
-          <span class="count">${fmtNum(item.count)}</span>
-        </li>`).join('')}
-      </ul>
-    </div>`;
 }
 
 // Expiry horizon: how much of the active decision set lapses in the next
@@ -1306,7 +1238,7 @@ function summarizeExpiry(decisions, now = Date.now()) {
   let permanent = 0;
 
   for (const decision of decisions || []) {
-    const minutes = expiryMinutes(decision.until, now);
+    const minutes = minutesLeft(decision, now);
     if (minutes === null) { permanent += 1; continue; }
     if (minutes <= 0) continue;
     const bucket = buckets.find((candidate) => candidate.test(minutes));
@@ -1327,31 +1259,31 @@ function renderExpiryHorizon(decisions, now = Date.now()) {
   const { buckets, permanent } = summarizeExpiry(decisions, now);
   const total = buckets.reduce((sum, bucket) => sum + bucket.count, 0) + permanent;
 
-  if (total === 0) return '<div class="empty">No active decisions</div>';
+  if (total === 0) return `<div class="empty">${t('No active decisions')}</div>`;
 
   return `
     <div class="horizon">
-      ${buckets.map((bucket) => `<div class="horizon-bar" title="${fmtNum(bucket.count)} decision(s) expire in ${esc(bucket.label)}">
-        <div class="horizon-fill" style="height:${barHeight(bucket.count, total)}%"></div>
+      ${buckets.map((bucket) => `<div class="horizon-bar">
+        <span class="horizon-label">${esc(t(bucket.label))}</span>
+        <span class="horizon-track"><span class="horizon-fill" style="width:${barHeight(bucket.count, total)}%"></span></span>
         <span class="horizon-count">${fmtNum(bucket.count)}</span>
-        <span class="horizon-label">${esc(bucket.label)}</span>
       </div>`).join('')}
-      <div class="horizon-bar permanent" title="${fmtNum(permanent)} decision(s) never expire">
-        <div class="horizon-fill" style="height:${barHeight(permanent, total)}%"></div>
+      ${permanent ? `<div class="horizon-bar permanent">
+        <span class="horizon-label">${t('never')}</span>
+        <span class="horizon-track"><span class="horizon-fill" style="width:${barHeight(permanent, total)}%"></span></span>
         <span class="horizon-count">${fmtNum(permanent)}</span>
-        <span class="horizon-label">∞</span>
-      </div>
+      </div>` : ''}
     </div>`;
 }
 
-function renderBarList(items, drilldown = null) {
-  if (!items || items.length === 0) return '<div class="empty">No data</div>';
+function renderBarList(items, drilldown = null, label = (name) => name) {
+  if (!items || items.length === 0) return `<div class="empty">${t('No data')}</div>`;
 
   const max = Math.max(1, ...items.map((item) => item.count));
 
   return `<div class="bar-list">${items.map((item) => `
     <div class="bar-row">
-      ${drilldown ? `<a class="name" href="${esc(filteredLink(drilldown[0], drilldown[1], item.name))}">${esc(item.name)}</a>` : `<span class="name" title="${esc(item.name)}">${esc(item.name)}</span>`}
+      ${drilldown ? `<a class="name" title="${esc(item.name)}" href="${esc(filteredLink(drilldown[0], drilldown[1], item.name))}">${esc(label(item.name))}</a>` : `<span class="name" title="${esc(item.name)}">${esc(label(item.name))}</span>`}
       <span class="count">${fmtNum(item.count)}</span>
       <div class="bar-track"><div class="bar-fill" style="width:${Math.max(2, (item.count / max) * 100)}%"></div></div>
     </div>`).join('')}</div>`;
@@ -1359,24 +1291,26 @@ function renderBarList(items, drilldown = null) {
 
 function renderAlertsTable(alerts, compact = false) {
   if (!alerts || alerts.length === 0) {
-    return '<div class="empty">No alerts</div>';
+    return `<div class="empty">${t('No alerts')}</div>`;
   }
 
-  const rows = alerts.map((alert) => `
+  const rows = alerts.map((alert) => {
+    const source = alert.source_ip || alert.source_value || t('Details');
+    return `
     <tr class="clickable" data-alert-id="${alert.id}">
       <td class="nowrap" data-sort="${sortDate(alert.created_at)}" title="${esc(fmtDate(alert.created_at))}">${esc(relTime(alert.created_at))}</td>
-      <td class="mono wrap-cell">${esc(alert.scenario)}</td>
-      <td class="mono nowrap"><button class="table-link" aria-label="Open alert #${alert.id}: ${esc(alert.source_ip || alert.source_value || 'Details')}">${esc(alert.source_ip || alert.source_value || 'Details')}</button></td>
-      <td class="col-country">${alert.source_country ? `<span class="flag">${flag(alert.source_country)}</span> ${esc(alert.source_country)}` : '—'}</td>
-      ${compact ? '' : `<td class="col-scope">${esc(alert.source_scope)}</td>`}
-      <td class="col-decisions">${alert.decisions}</td>
-      <td class="col-events">${alert.events}</td>
-      <td class="col-kind">${esc(alert.kind || '—')}</td>
-    </tr>`).join('');
+      <td class="mono"><button class="table-link" aria-label="${esc(t('Open alert {0}: {1}', alert.id, source))}">${esc(source)}</button></td>
+      <td class="wrap-cell">${esc(alert.scenario)}</td>
+      <td class="col-country">${alert.source_country ? `<span class="flag">${flag(alert.source_country)}</span> ${esc(countryName(alert.source_country))}` : '—'}</td>
+      <td class="col-events num">${alert.events}</td>
+      ${compact ? '' : `<td class="col-decisions num">${alert.decisions}</td>
+      <td class="col-kind">${esc(kindName(alert.kind))}</td>`}
+    </tr>`;
+  }).join('');
 
-  return `<table class="list-table">
+  return `<table class="list-table"${compact ? ' data-no-export' : ''}>
     <thead><tr>
-      <th>When</th><th>Scenario</th><th>Source</th><th class="col-country">Country</th>${compact ? '' : '<th class="col-scope">Scope</th>'}<th class="col-decisions">Decisions</th><th class="col-events">Events</th><th class="col-kind">Kind</th>
+      <th>${t('When')}</th><th>${t('Address')}</th><th>${t('Scenario')}</th><th class="col-country">${t('Country')}</th><th class="col-events">${t('Events')}</th>${compact ? '' : `<th class="col-decisions">${t('Decisions')}</th><th class="col-kind">${t('Kind')}</th>`}
     </tr></thead>
     <tbody>${rows}</tbody>
   </table>`;
@@ -1386,61 +1320,46 @@ function renderAlertsTable(alerts, compact = false) {
 
 async function renderAlerts() {
   const view = $('#view');
+  const any = ['', t('Any')];
   view.innerHTML = `
-    ${pageHeader('Alerts', 'Everything your scenarios detected.')}
-    ${filterPanelOpen('alerts')}
-        <form class="form-grid" id="alert-filters">
-          <div class="field"><label for="f-scenario">Scenario</label><input id="f-scenario" type="text" placeholder="crowdsecurity/ssh-bf"></div>
-          <div class="field"><label for="f-ip">Source IP</label><input id="f-ip" type="text" placeholder="1.2.3.4"></div>
-          <div class="field"><label for="f-limit">Limit</label>
-            <select id="f-limit"><option>50</option><option selected>100</option><option>250</option><option>500</option></select>
-          </div>
-          <div class="field"><label for="f-since">Period</label><select id="f-since"><option value="">All retained alerts</option><option value="1h">Last hour</option><option value="6h">Last 6 hours</option><option value="24h">Last 24 hours</option><option value="7d">Last 7 days</option><option value="30d">Last 30 days</option></select></div>
-          <div class="field"><label for="f-origin">Decision origin</label><input id="f-origin" type="text" placeholder="cscli, crowdsec, CAPI…"></div>
-          <div class="field"><label for="f-kind">Kind</label><select id="f-kind"><option value="">Any</option><option value="overflow">Overflow</option><option value="appsec">AppSec</option></select></div>
-          <div class="field"><label for="f-include_capi">Shared alerts</label><select id="f-include_capi"><option value="false">Exclude CAPI</option><option value="true">Include CAPI</option></select></div>
-          <div class="field"><label for="f-value">Decision value</label><input id="f-value" type="text" placeholder="1.2.3.4 or 1.2.3.0/24"></div>
-          <div class="field"><label for="f-contains">Value matching</label><select id="f-contains"><option value="">Exact</option><option value="true">Also inside the range</option></select></div>
-          <div class="field"><label for="f-decision_type">Decision type</label><select id="f-decision_type"><option value="">Any</option><option value="ban">ban</option><option value="captcha">captcha</option></select></div>
-          <div class="field"><label for="f-has_active_decision">Active decision</label><select id="f-has_active_decision"><option value="">Any</option><option value="true">Still enforced</option><option value="false">Expired or none</option></select></div>
-          <div class="field"><button class="btn" type="submit">Apply</button></div>
-        </form>
-      ${filterPanelClose()}
-    ${filterChips('alerts')}
+    ${pageHeader(t('Alerts'), t('Attacks your scenarios detected.'))}
+    ${filterBar('alert-filters', `
+      ${field('f-ip', t('Address'), '<input id="f-ip" type="text" placeholder="1.2.3.4">')}
+      ${field('f-scenario', t('Scenario'), '<input id="f-scenario" type="text" placeholder="crowdsecurity/ssh-bf">')}
+      ${field('f-since', t('Period'), select('f-since', [['', t('Any')], ...['1h', '6h', '24h', '7d', '30d'].map((r) => [r, rangeLabel(r)])]))}`, `
+      ${field('f-value', t('Decision value'), '<input id="f-value" type="text" placeholder="1.2.3.0/24">')}
+      ${field('f-contains', t('Value matching'), select('f-contains', [['', t('Exact')], ['true', t('Also inside the range')]]))}
+      ${field('f-decision_type', t('Decision type'), select('f-decision_type', [any, ['ban', t('ban')], ['captcha', t('captcha')]]))}
+      ${field('f-has_active_decision', t('Decision still active'), select('f-has_active_decision', [any, ['true', t('yes')], ['false', t('no')]]))}
+      ${field('f-origin', t('Origin'), select('f-origin', [any, ...decisionOrigins.map((origin) => [origin, originName(origin)])]))}
+      ${field('f-kind', t('Kind'), select('f-kind', [any, ['crowdsec', t('Logs')], ['waf', 'WAF'], ['bot-detection', t('Bot detection')], ['cscli', t('Manual')]]))}
+      ${field('f-include_capi', t('Community alerts'), select('f-include_capi', [['false', t('Hide')], ['true', t('Show')]]))}
+      ${field('f-limit', t('Limit'), select('f-limit', [['50', '50'], ['100', '100', true], ['250', '250'], ['500', '500']]))}`)}
+    <div id="alerts-chips"></div>
     <div class="panel"><div id="alerts-body">${spinner()}</div></div>`;
 
   let loadID = 0;
-  const load = async () => {
+  const load = async ({ inPlace = false } = {}) => {
     const id = ++loadID;
     const body = $('#alerts-body');
     const params = new URLSearchParams();
-    const scenario = $('#f-scenario').value.trim();
-    const ip = $('#f-ip').value.trim();
-    if (scenario) params.set('scenario', scenario);
-    if (ip) params.set('ip', ip);
-    params.set('limit', $('#f-limit').value);
-    ['since', 'origin', 'kind', 'include_capi', 'decision_type', 'has_active_decision'].forEach((key) => {
-      const value = $(`#f-${key}`)?.value;
+    filterFields.alerts.filter((key) => key !== 'contains').forEach((key) => {
+      const value = $(`#f-${key}`)?.value?.trim();
       if (value) params.set(key, value);
     });
-    const decisionValue = $('#f-value').value.trim();
-    if (decisionValue) {
-      params.set('value', decisionValue);
-      const contains = $('#f-contains').value;
-      if (contains) params.set('contains', contains);
-    }
+    if (params.has('value') && $('#f-contains')?.value) params.set('contains', 'true');
     rememberFilters('alerts', params);
-    updateFilterBadge('alerts');
+    updateFilterChips('alerts');
 
-    if (body) body.innerHTML = spinner();
+    if (body && !inPlace) body.innerHTML = spinner();
 
     try {
       const data = await api(`/api/alerts?${params}`);
       if (id !== loadID || !body?.isConnected) return;
-      state.cache.alerts = data.alerts;
-      body.innerHTML = resultCount(data.alerts.length, Number(params.get('limit'))) + (data.alerts.length
-        ? `<div class="table-wrap">${renderAlertsTable(data.alerts)}</div>`
-        : '<div class="empty">No alerts match the filter</div>');
+      state.cache.updatedAt = data.generated_at;
+      body.innerHTML = data.alerts.length
+        ? `${resultCount(data.alerts.length, Number(params.get('limit')))}<div class="table-wrap">${renderAlertsTable(data.alerts)}</div>`
+        : `<div class="empty">${activeFilterChips('alerts').length ? t('No alerts match these filters.') : t('No alerts. Nothing has attacked you yet.')}</div>`;
       enhanceTables(body);
       mountRefresh(data.generated_at || new Date().toISOString());
     } catch (error) {
@@ -1448,70 +1367,63 @@ async function renderAlerts() {
     }
   };
 
-  $('#alert-filters').addEventListener('submit', (event) => {
-    event.preventDefault();
-    load();
-  });
-
+  mountFilterBar('alert-filters', load);
   Object.entries(state.filters.alerts).forEach(([key, value]) => { const input = $(`#f-${key}`); if (input) input.value = value; });
+  state.reload = load;
   await load();
 }
 
 async function showAlert(id) {
-  openModal('Alert', spinner());
+  openModal(t('Alert'), spinner());
   const modal = $('#modal-root dialog');
 
   try {
     const alert = await api(`/api/alerts/${id}`);
     if (!modal.isConnected) return;
-    const decisions = (alert.decisions || []).map((decision) => `
+    const maxDecisions = 50;
+    const all = alert.decisions || [];
+    const decisions = all.slice(0, maxDecisions).map((decision) => `
       <tr>
         <td class="mono">${esc(decision.value)}</td>
-        <td>${esc(decision.scope)}</td>
         <td>${typeBadge(decision.type)}</td>
-        <td class="mono">${esc(decision.duration)}</td>
-        <td class="mono">${esc(decision.origin)}</td>
+        <td>${esc(fmtDuration(decision.duration))}</td>
+        <td>${esc(originName(decision.origin))}</td>
       </tr>`).join('');
 
     const source = alert.source || {};
     const labels = (alert.labels || []).join(', ');
+    const address = parseAddress(source.ip)?.scope === 'ip' ? source.ip : '';
 
-    openModal(`Alert #${alert.id}`, `
+    openModal(source.ip || source.value || t('Alert {0}', alert.id), `
+      <p>${esc(alert.message || alert.scenario)}</p>
+      ${address ? `<div class="ip-actions">${ipActions(address, { lookup: true })}</div>` : ''}
       <dl class="kv">
-        <dt>Created</dt><dd>${esc(fmtDate(alert.created_at))}</dd>
-        <dt>Scenario</dt><dd class="mono">${esc(alert.scenario)}</dd>
-        <dt>Message</dt><dd>${esc(alert.message)}</dd>
-        <dt>Source</dt><dd class="mono">${esc(source.ip || source.value)}${source.cn ? ` (${esc(source.cn)})` : ''}</dd>
-        <dt>Country</dt><dd>${alert.source_country ? `<span class="flag">${flag(alert.source_country)}</span> ${esc(alert.source_country)}` : '—'}</dd>
-        <dt>AS</dt><dd>${esc(alert.source_as_name || '—')}</dd>
-        <dt>Coordinates</dt><dd class="mono">${alert.latitude || alert.longitude ? `${alert.latitude.toFixed(2)}, ${alert.longitude.toFixed(2)}` : '—'}</dd>
-        <dt>Kind</dt><dd>${esc(alert.kind || '—')}</dd>
-        <dt>Events</dt><dd>${esc(alert.events_count)}</dd>
-        <dt>Labels</dt><dd>${esc(labels || '—')}</dd>
+        <dt>${t('When')}</dt><dd>${esc(fmtDate(alert.created_at))}</dd>
+        <dt>${t('Scenario')}</dt><dd>${esc(alert.scenario)}</dd>
+        <dt>${t('Country')}</dt><dd>${alert.source_country ? `<span class="flag">${flag(alert.source_country)}</span> ${esc(countryName(alert.source_country))}` : '—'}</dd>
+        <dt>${t('Network')}</dt><dd>${esc(alert.source_as_name || '—')}</dd>
+        <dt>${t('Events')}</dt><dd>${esc(alert.events_count)}</dd>
+        ${labels ? `<dt>${t('Labels')}</dt><dd>${esc(labels)}</dd>` : ''}
       </dl>
-      ${decisions ? `<h4 class="modal-section">Decisions</h4><div class="table-wrap"><table>
-        <thead><tr><th>Value</th><th>Scope</th><th>Type</th><th>Duration</th><th>Origin</th></tr></thead>
-        <tbody>${decisions}</tbody></table></div>` : ''}
-      <h4 class="modal-section">Events</h4>
-      <pre class="json">${esc(JSON.stringify(alert.events || [], null, 2))}</pre>
+      ${decisions ? `<h4 class="modal-section">${t('Decisions')}</h4><div class="table-wrap"><table>
+        <thead><tr><th>${t('Address')}</th><th>${t('Type')}</th><th>${t('Expires')}</th><th>${t('Origin')}</th></tr></thead>
+        <tbody>${decisions}</tbody></table></div>${all.length > maxDecisions ? `<p class="hint">${t('{0} more', fmtNum(all.length - maxDecisions))}</p>` : ''}` : ''}
+      <details class="raw"><summary>${t('Raw events ({0})', (alert.events || []).length)}</summary>
+        <pre class="json">${esc(JSON.stringify(alert.events || [], null, 2))}</pre></details>
       <div class="form-actions end">
-        ${source.ip ? `<button class="btn secondary" data-inspect-ip="${esc(source.ip)}">Inspect IP</button>` : ''}
-        <button class="btn secondary" id="alert-close">Close</button>
-        <button class="btn danger" id="alert-delete"><svg class="btn-icon" viewBox="0 0 24 24"><use href="#i-trash"/></svg>Delete alert</button>
+        <button class="btn danger" id="alert-delete">${t('Delete alert')}</button>
       </div>`);
 
-    $('#alert-close').addEventListener('click', closeModal);
-
     $('#alert-delete').addEventListener('click', async (event) => {
-      if (!confirm(`Delete alert #${id}?`)) return;
+      if (!confirm(t('Delete alert {0}? This cannot be undone.', id))) return;
       const button = event.currentTarget;
       const dialog = button.closest('dialog');
       button.disabled = true;
 
       try {
         await api(`/api/alerts/${id}`, { method: 'DELETE' });
-        if (dialog.isConnected) { closeModal(); route(); }
-        toast('Alert deleted', 'ok');
+        if (dialog.isConnected) { closeModal(); refreshView(); }
+        toast(t('Alert deleted'), 'ok');
       } catch (error) {
         toast(error.message, 'error');
       } finally {
@@ -1520,7 +1432,7 @@ async function showAlert(id) {
     });
   } catch (error) {
     if (!modal.isConnected || error.name === 'AbortError') return;
-    openModal('Alert', errorBox(error.message));
+    openModal(t('Alert'), errorBox(error.message));
   }
 }
 
@@ -1528,44 +1440,32 @@ async function showAlert(id) {
 
 async function renderDecisions() {
   const view = $('#view');
-
-  const sources = [
-    ['', 'All'],
-    ['CAPI', 'Community'],
-    ['lists', 'Lists'],
-    ['crowdsec', 'Local'],
-    ['cscli', 'Manual'],
-  ];
+  const any = ['', t('Any')];
 
   view.innerHTML = `
-    ${pageHeader('Decisions', 'What your remediators enforce.', `
-        <div class="chips" role="group" aria-label="Decision source">
-          ${sources.map(([value, label]) => `<button type="button" class="chip" data-source="${value}">${label}</button>`).join('')}
-        </div>
-        <button class="btn" id="add-decision"><svg class="btn-icon" viewBox="0 0 24 24"><use href="#i-plus"/></svg>Add decision</button>`)}
-    ${filterPanelOpen('decisions')}
-        <form class="form-grid" id="decision-filters">
-          <div class="field"><label for="d-ip">IP</label><input id="d-ip" type="text" placeholder="1.2.3.4"></div>
-          <div class="field"><label for="d-range">Range</label><input id="d-range" type="text" placeholder="1.2.3.0/24"></div>
-          <div class="field"><label for="d-value">Value</label><input id="d-value" type="text" placeholder="exact value"></div>
-          <div class="field"><label for="d-type">Type</label>
-            <select id="d-type"><option value="">any</option><option>ban</option><option>captcha</option></select>
-          </div>
-          <div class="field"><label for="d-origin">Origin</label><input id="d-origin" type="text" placeholder="cscli, crowdsec, CAPI…"></div>
-          <div class="field"><label for="d-scenario">Scenario</label><input id="d-scenario" type="text"></div>
-          <div class="field"><label for="d-scope">Scope</label><select id="d-scope"><option value="">Any</option><option>ip</option><option>range</option></select></div>
-          <div class="field"><label for="d-limit">Alert retrieval limit</label><select id="d-limit"><option>100</option><option selected>500</option><option>1000</option><option>5000</option></select></div>
-          <div class="field"><button class="btn" type="submit">Apply</button></div>
-        </form>
-      ${filterPanelClose()}
-    ${filterChips('decisions')}
-    <div class="panel"><div id="decisions-body">${spinner()}</div></div>`;
+    ${pageHeader(t('Decisions'), t('What your bouncers block right now.'), `
+        <button class="btn" id="add-decision"><svg class="btn-icon" viewBox="0 0 24 24"><use href="#i-plus"/></svg>${t('Add decision')}</button>`)}
+    <div class="chips" role="group" aria-label="${t('Origin')}">
+      ${['', ...decisionOrigins].map((origin) => `<button type="button" class="chip" data-source="${origin}">${origin ? originName(origin) : t('All')}</button>`).join('')}
+    </div>
+    ${filterBar('decision-filters', `
+      ${field('d-ip', t('Address'), '<input id="d-ip" type="text" placeholder="1.2.3.4">')}
+      ${field('d-scenario', t('Scenario'), '<input id="d-scenario" type="text">')}
+      ${field('d-type', t('Type'), select('d-type', [any, ['ban', t('ban')], ['captcha', t('captcha')]]))}
+      <input id="d-origin" type="hidden">`, `
+      ${field('d-range', t('Covers the whole range'), '<input id="d-range" type="text" placeholder="1.2.3.0/24">')}
+      ${field('d-value', t('Exact value'), '<input id="d-value" type="text">')}
+      ${field('d-scope', t('Scope'), select('d-scope', [any, ['ip', t('IP address')], ['range', t('Range')]]))}
+      ${field('d-limit', t('Alerts to search'), select('d-limit', [['100', '100'], ['500', '500', true], ['1000', '1000'], ['5000', '5000']]))}`)}
+    <div id="decisions-chips"></div>
+    <div class="panel"><div id="decisions-body">${spinner()}</div></div>
+    <section class="block"><h3>${t('When these decisions expire')}</h3><div id="decisions-horizon"></div></section>`;
 
   // One CAPI alert carries thousands of decisions, so rendering everything at
   // once cost seconds on every refresh. Page the rows and sort the data, not
   // the DOM, so sorting still covers rows that are not shown yet.
-  const pageSize = 200;
-  const page = { items: [], visible: pageSize, sortIndex: null, asc: true };
+  const pageSize = 100;
+  const page = { items: [], visible: pageSize, sortIndex: null, asc: true, limited: false };
   let loadID = 0;
 
   const sorted = () => (page.sortIndex === null
@@ -1573,8 +1473,10 @@ async function renderDecisions() {
     : sortDecisions(page.items, page.sortIndex, page.asc));
 
   const markSourceChip = (origin) => {
-    $$('.chips .chip').forEach((chip) => {
-      chip.classList.toggle('active', (chip.dataset.source || '') === (origin || ''));
+    $$('[data-source]').forEach((chip) => {
+      const active = (chip.dataset.source || '') === (origin || '');
+      chip.classList.toggle('active', active);
+      chip.setAttribute('aria-pressed', String(active));
     });
   };
 
@@ -1586,10 +1488,10 @@ async function renderDecisions() {
     const byId = new Map(items.map((item) => [item.id, item]));
 
     body.innerHTML = items.length === 0
-      ? '<div class="empty">No decisions</div>'
-      : `${renderDecisionsTable(slice, true, { sortIndex: page.sortIndex, asc: page.asc })}
-         <p class="result-count">Showing ${fmtNum(slice.length)} of ${fmtNum(items.length)}${page.sortIndex === null ? '' : ' · sorted'}</p>
-         ${slice.length < items.length ? `<div class="table-tools"><button class="btn secondary" id="decisions-more" type="button">Show ${fmtNum(Math.min(pageSize, items.length - slice.length))} more</button></div>` : ''}`;
+      ? `<div class="empty">${activeFilterChips('decisions').length ? t('No decisions match these filters.') : t('Nothing is blocked right now.')}</div>`
+      : `<p class="hint result-count" role="status">${t('{0} of {1} shown', fmtNum(slice.length), fmtNum(items.length))}${page.limited ? `. ${t('The search limit is reached, there may be more.')}` : ''}</p>
+         ${renderDecisionsTable(slice, true, { sortIndex: page.sortIndex, asc: page.asc })}
+         ${slice.length < items.length ? `<div class="table-tools"><button class="btn secondary" id="decisions-more" type="button">${t('Show {0} more', fmtNum(Math.min(pageSize, items.length - slice.length)))}</button></div>` : ''}`;
 
     $$('#decisions-body th[data-col]', body).forEach((th) => {
       $('button', th)?.addEventListener('click', () => {
@@ -1610,12 +1512,12 @@ async function renderDecisions() {
       if (!button) return;
       button.addEventListener('click', async (event) => {
         event.stopPropagation();
-        await deleteDecision(byId.get(Number(row.dataset.decisionId)), load, button);
+        await deleteDecision(byId.get(Number(row.dataset.decisionId)), () => load({ inPlace: true }), button);
       });
     });
   };
 
-  const load = async () => {
+  const load = async ({ inPlace = false } = {}) => {
     const id = ++loadID;
     const params = new URLSearchParams();
     filterFields.decisions.map((key) => [key, `#d-${key}`]).forEach(([key, sel]) => {
@@ -1623,43 +1525,46 @@ async function renderDecisions() {
       if (value) params.set(key, value);
     });
     rememberFilters('decisions', params);
-    updateFilterBadge('decisions');
+    updateFilterChips('decisions');
     markSourceChip(params.get('origin'));
 
     const body = $('#decisions-body');
-    if (body) body.innerHTML = spinner();
+    if (body && !inPlace) body.innerHTML = spinner();
 
     try {
       const data = await api(`/api/decisions?${params}`);
       if (id !== loadID || !$('#decisions-body')?.isConnected) return;
-      page.items = data.decisions || [];
-      page.visible = pageSize;
+      page.items = (data.decisions || []).filter((decision) => isActive(decision) && matchesFilters(decision, params));
+      page.limited = Boolean(data.limited);
+      if (!inPlace) page.visible = pageSize;
+      state.cache.updatedAt = data.generated_at;
       draw();
+      const horizon = $('#decisions-horizon');
+      if (horizon) horizon.innerHTML = renderExpiryHorizon(page.items);
       mountRefresh(data.generated_at || new Date().toISOString());
     } catch (error) {
       if (id === loadID && error.name !== 'AbortError') {
         const body2 = $('#decisions-body');
         if (body2) body2.innerHTML = errorBox(error.message, true);
+        const horizon = $('#decisions-horizon');
+        if (horizon) horizon.innerHTML = '';
       }
     }
   };
 
-  $('#decision-filters').addEventListener('submit', (event) => {
-    event.preventDefault();
-    load();
-  });
+  mountFilterBar('decision-filters', load);
 
-  $$('.chips .chip').forEach((chip) => {
+  $$('[data-source]').forEach((chip) => {
     chip.addEventListener('click', () => {
       $('#d-origin').value = chip.dataset.source;
       load();
     });
   });
 
-  $('#add-decision').addEventListener('click', () => showDecisionForm('local', load));
+  $('#add-decision').addEventListener('click', () => showDecisionForm('local', refreshView));
 
   Object.entries(state.filters.decisions).forEach(([key, value]) => { const input = $(`#d-${key}`); if (input) input.value = value; });
-  markSourceChip(state.filters.decisions.origin || '');
+  state.reload = load;
   await load();
 }
 
@@ -1669,8 +1574,8 @@ const decisionColumns = [
   { label: 'Value', cls: '', key: (d) => d.value },
   { label: 'Type', cls: '', key: (d) => d.type },
   { label: 'Country', cls: 'col-country', key: (d) => d.country || '' },
-  { label: 'AS', cls: 'col-as', key: (d) => d.as_name || '' },
-  { label: 'Expires', cls: '', key: (d) => sortDate(d.until) },
+  { label: 'Network', cls: 'col-as', key: (d) => d.as_name || '' },
+  { label: 'Expires', cls: '', key: (d) => minutesLeft(d) ?? Number.MAX_SAFE_INTEGER },
   { label: 'Scenario', cls: 'col-scenario', key: (d) => d.scenario || '' },
   { label: 'Origin', cls: 'col-origin', key: (d) => d.origin || '' },
   { label: 'Alert', cls: 'col-alert', key: (d) => d.alert_id || 0 },
@@ -1689,28 +1594,33 @@ function sortDecisions(items, index, ascending) {
 }
 
 function renderDecisionsTable(decisions, actionable = true, view = {}) {
-  if (!decisions || decisions.length === 0) return '<div class="empty">No decisions</div>';
+  if (!decisions || decisions.length === 0) return `<div class="empty">${t('No active decisions')}</div>`;
 
-  const rows = decisions.map((decision) => `
+  const rows = decisions.map((decision) => {
+    const isAddress = parseAddress(decision.value)?.scope === 'ip';
+    return `
     <tr data-decision-id="${decision.id}" data-origin="${esc(decision.origin)}">
-      <td class="mono nowrap">${decision.scope === 'ip' ? `<button class="table-link" data-inspect-ip="${esc(decision.value)}">${esc(decision.value)}</button>` : `<span data-copy="${esc(decision.value)}" title="Click to copy">${esc(decision.value)}</span>`}${decision.scope === 'range' ? ' ' + badge('range', 'off') : ''}</td>
-      <td class="nowrap">${typeBadge(decision.type)}${decision.simulated ? ' ' + badge('simulated', 'sim') : ''}</td>
-      <td class="col-country">${decision.country ? `<span class="flag">${flag(decision.country)}</span> ${esc(decision.country)}` : '—'}</td>
-      <td class="mono nowrap col-as" title="${esc(decision.as_name || '')}">${esc(decision.as_name || '—')}</td>
-      <td class="mono" data-sort="${sortDate(decision.until)}" title="${esc(fmtDate(decision.until))}">${esc(fmtDuration(decision.duration))}</td>
-      <td class="mono wrap-cell col-scenario">${esc(decision.scenario)}</td>
-      <td class="mono col-origin">${esc(decision.origin)}</td>
-      <td class="col-alert">${decision.alert_id ? `<button class="table-link" data-alert-id="${decision.alert_id}">#${decision.alert_id}</button>` : '—'}</td>${actionable ? '<td><button class="btn danger" data-delete type="button">Unban</button></td>' : ''}
-    </tr>`).join('');
+      <td class="mono">${isAddress ? `<button class="table-link" data-inspect-ip="${esc(decision.value)}">${esc(decision.value)}</button>` : `<span>${esc(decision.value)}</span>`}</td>
+      <td class="nowrap">${typeBadge(decision.type)}${decision.simulated ? ' ' + badge(t('simulated'), 'sim') : ''}</td>
+      <td class="col-country nowrap" title="${esc(decision.country ? countryName(decision.country) : '')}">${decision.country ? `<span class="flag">${flag(decision.country)}</span> ${esc(decision.country)}` : '—'}</td>
+      <td class="col-as" title="${esc(decision.as_name || '')}">${esc(decision.as_name || '—')}</td>
+      <td class="nowrap" title="${esc(expiryDate(decision))}">${esc(fmtDuration(decision.duration))}</td>
+      <td class="wrap-cell col-scenario">${esc(decision.scenario)}</td>
+      <td class="col-origin">${esc(originName(decision.origin))}</td>
+      <td class="col-alert">${decision.alert_id ? `<button class="table-link" data-alert-id="${decision.alert_id}">#${decision.alert_id}</button>` : '—'}</td>${actionable ? `<td class="cell-action"><button class="btn secondary" data-delete type="button">${t('Unban')}</button></td>` : ''}
+    </tr>`;
+  }).join('');
 
   const head = decisionColumns.map(({ label, cls }, index) => {
+    const text = esc(t(label));
+    if (!actionable) return `<th${cls ? ` class="${cls}"` : ''}>${text}</th>`;
     const active = view.sortIndex === index;
     const sort = active ? (view.asc ? 'ascending' : 'descending') : null;
-    return `<th data-col="${index}"${cls ? ` class="${cls}"` : ''}${sort ? ` aria-sort="${sort}"` : ''}><button class="table-sort" type="button" aria-label="Sort by ${esc(label)}">${esc(label)}</button></th>`;
+    return `<th data-col="${index}"${cls ? ` class="${cls}"` : ''}${sort ? ` aria-sort="${sort}"` : ''}><button class="table-sort" type="button" aria-label="${esc(t('Sort by {0}', t(label)))}">${text}</button></th>`;
   }).join('');
 
   return `<div class="table-wrap"><table class="list-table" data-no-enhance>
-    <thead><tr>${head}${actionable ? '<th></th>' : ''}</tr></thead>
+    <thead><tr>${head}${actionable ? `<th class="cell-action"><span class="sr-only">${t('Action')}</span></th>` : ''}</tr></thead>
     <tbody>${rows}</tbody></table></div>`;
 }
 
@@ -1720,8 +1630,8 @@ async function deleteDecision(decision, onDone, button) {
   try {
     await api(`/api/decisions/${decision.id}`, { method: 'DELETE' });
     await onDone();
-    toast(`Decision for ${decision.value} removed`, 'ok', {
-      label: 'Undo',
+    toast(t('Decision for {0} removed', decision.value), 'ok', {
+      label: t('Undo'),
       onClick: async () => {
         try {
           await api('/api/decisions', {
@@ -1734,7 +1644,7 @@ async function deleteDecision(decision, onDone, button) {
               reason: 'undo delete from cswebui',
             },
           });
-          toast('Decision restored', 'ok');
+          toast(t('Decision restored'), 'ok');
           await onDone();
         } catch (error) {
           if (error.name !== 'AbortError') toast(error.message, 'error');
@@ -1748,39 +1658,39 @@ async function deleteDecision(decision, onDone, button) {
   }
 }
 
-function showDecisionForm(target, onDone) {
-  const title = target === 'local' ? 'Add decision' : 'Share decision via blocklist server';
+function showDecisionForm(target, onDone, value = '') {
+  const title = target === 'local' ? t('Add decision') : t('Share decision');
+  const presets = [['1h', t('1 hour')], ['4h', t('4 hours')], ['24h', t('1 day')], ['7d', t('7 days')], ['30d', t('30 days')]];
 
   openModal(title, `
     <form id="decision-form">
-      <div class="form-grid">
-        <div class="field"><label for="n-value">IP or range</label><input id="n-value" type="text" placeholder="1.2.3.4" required autofocus></div>
-        <div class="field"><label for="n-scope">Scope</label>
-          <select id="n-scope"><option value="ip">ip</option><option value="range">range</option></select>
-        </div>
-        <div class="field"><label for="n-type">Type</label>
-          <select id="n-type"><option value="ban">ban</option><option value="captcha">captcha</option></select>
-        </div>
-        <div class="field"><label for="n-duration">Duration</label><input id="n-duration" type="text" value="4h" required></div>
-      </div>
-      <div class="field mt-16"><label for="n-reason">Reason</label><input id="n-reason" type="text" placeholder="manual ban from cswebui"></div>
+      ${field('n-value', t('IP or range'), `<input id="n-value" type="text" value="${esc(value)}" placeholder="1.2.3.4" autocomplete="off" spellcheck="false" required ${value ? '' : 'autofocus'}>`)}
+      ${field('n-type', t('Type'), select('n-type', [['ban', t('Ban: block completely')], ['captcha', t('Captcha: let humans through')]]))}
+      ${field('n-duration', t('Duration'), `<input id="n-duration" type="text" value="4h" required>
+        <div class="presets">${presets.map(([duration, label]) => `<button type="button" class="chip" data-duration="${duration}">${label}</button>`).join('')}</div>`)}
+      ${field('n-reason', t('Reason (optional)'), '<input id="n-reason" type="text">')}
       <div class="form-actions end">
-        <button class="btn secondary" type="button" id="n-cancel">Cancel</button>
-        <button class="btn" type="submit">Apply</button>
+        <button class="btn secondary" type="button" id="n-cancel">${t('Cancel')}</button>
+        <button class="btn" type="submit">${title}</button>
       </div>
     </form>`, () => {
     $('#n-cancel').addEventListener('click', closeModal);
+    $$('[data-duration]').forEach((preset) => {
+      preset.addEventListener('click', () => { $('#n-duration').value = preset.dataset.duration; });
+    });
 
     $('#decision-form').addEventListener('submit', async (event) => {
       event.preventDefault();
       const button = $('button[type="submit"]', event.currentTarget);
       const dialog = event.currentTarget.closest('dialog');
       if (button.disabled) return;
+      const address = parseAddress($('#n-value').value);
+      if (!address) { toast(t('Enter an IP address or a range such as 1.2.3.0/24.'), 'error'); $('#n-value').focus(); return; }
       button.disabled = true;
 
       const body = {
-        value: $('#n-value').value.trim(),
-        scope: $('#n-scope').value,
+        value: address.value,
+        scope: address.scope,
         type: $('#n-type').value,
         duration: $('#n-duration').value.trim() || '4h',
         reason: $('#n-reason').value.trim(),
@@ -1791,8 +1701,8 @@ function showDecisionForm(target, onDone) {
       try {
         await api(path, { method: 'POST', body });
         if (dialog.isConnected) closeModal();
-        toast(target === 'local' ? 'Decision created' : 'Decision shared', 'ok');
-        if (onDone && state.route === (target === 'local' ? 'decisions' : 'blocklist')) await onDone();
+        toast(target === 'local' ? t('Decision for {0} added', address.value) : t('Decision for {0} shared', address.value), 'ok');
+        if (onDone && (target === 'local' || state.route === 'blocklist')) await onDone();
       } catch (error) {
         if (error.name !== 'AbortError') toast(error.message, 'error');
       } finally {
@@ -1808,7 +1718,7 @@ async function renderAllowlists() {
   const view = $('#view');
 
   view.innerHTML =
-    `${pageHeader('Allowlists', 'Never ban these values.', '<button class="btn" data-allowlist-create><svg class="btn-icon" viewBox="0 0 24 24"><use href="#i-plus"/></svg>Create allowlist</button>')}
+    `${pageHeader(t('Allowlists'), t('Addresses that are never blocked.'), `<button class="btn" data-allowlist-create><svg class="btn-icon" viewBox="0 0 24 24"><use href="#i-plus"/></svg>${t('Create allowlist')}</button>`)}
      <div class="panel"><div id="allowlists-body">${spinner()}</div></div>`;
 
   let data;
@@ -1822,50 +1732,48 @@ async function renderAllowlists() {
   state.cache.updatedAt = data.generated_at;
 
   if (!data.allowlists.length) {
-    $('#allowlists-body').innerHTML = '<div class="empty">No allowlists configured</div>';
+    $('#allowlists-body').innerHTML = `<div class="empty">${t('No allowlist yet. Create one for your own networks so you never lock yourself out.')}</div>`;
     return;
   }
 
   $('#allowlists-body').innerHTML = `<div class="table-wrap"><table class="list-table">
-      <thead><tr><th>Name</th><th class="col-desc">Description</th><th>Items</th><th class="col-managed">Managed by console</th></tr></thead>
+      <thead><tr><th>${t('Name')}</th><th class="col-desc">${t('Description')}</th><th>${t('Entries')}</th><th class="col-managed">${t('Managed by')}</th></tr></thead>
       <tbody>${data.allowlists.map((list) => `
         <tr class="clickable" data-allowlist="${esc(list.name)}">
-          <td class="mono"><button class="table-link">${esc(list.name)}</button></td>
+          <td><button class="table-link">${esc(list.name)}</button></td>
           <td class="wrap col-desc">${esc(list.description)}</td>
-          <td>${(list.items || []).length}</td>
-          <td class="col-managed">${list.console_managed ? badge('console', 'warn') : badge('local', 'off')}</td>
+          <td class="num">${(list.items || []).length}</td>
+          <td class="col-managed">${list.console_managed ? 'CrowdSec Console' : t('this server')}</td>
         </tr>`).join('')}</tbody>
     </table></div>`;
 }
 
 async function showAllowlist(name) {
-  openModal(`Allowlist ${name}`, spinner());
+  const title = t('Allowlist {0}', name);
+  openModal(title, spinner());
   const modal = $('#modal-root dialog');
 
   try {
     const allowlist = await api(`/api/allowlists/${encodeURIComponent(name)}`);
     if (!modal.isConnected) return;
 
+    const editable = !allowlist.console_managed;
     const items = (allowlist.items || []).map((item) => `
       <tr>
         <td class="mono">${esc(item.value)}</td>
         <td class="wrap">${esc(item.description)}</td>
-        <td class="mono" data-sort="${sortDate(item.expiration)}">${!item.expiration || item.expiration.startsWith('0001') ? 'permanent' : esc(fmtDate(item.expiration))}</td>${allowlist.console_managed ? '' : `<td><button class="btn danger" data-allowlist-remove data-allowlist-name="${esc(name)}" data-allowlist-value="${esc(item.value)}">Remove</button></td>`}
+        <td data-sort="${sortDate(item.expiration)}">${!item.expiration || item.expiration.startsWith('0001') ? t('permanent') : esc(fmtDate(item.expiration))}</td>${editable ? `<td class="cell-action"><button class="btn secondary" data-allowlist-remove data-allowlist-name="${esc(name)}" data-allowlist-value="${esc(item.value)}">${t('Remove')}</button></td>` : ''}
       </tr>`).join('');
 
-    openModal(`Allowlist ${name}`, `
-      <dl class="kv">
-        <dt>Description</dt><dd>${esc(allowlist.description)}</dd>
-        <dt>Created</dt><dd>${esc(fmtDate(allowlist.created_at))}</dd>
-        <dt>Items</dt><dd>${(allowlist.items || []).length}</dd>
-      </dl>
+    openModal(title, `
+      ${allowlist.description ? `<p>${esc(allowlist.description)}</p>` : ''}
       ${items ? `<div class="table-wrap mt-16"><table>
-        <thead><tr><th>Value</th><th>Description</th><th>Expiration</th>${allowlist.console_managed ? '' : '<th></th>'}</tr></thead>
-        <tbody>${items}</tbody></table></div>` : '<div class="empty">No items</div>'}
-      ${allowlist.console_managed ? '<p class="hint mt-16">Managed by the CrowdSec Console; local editing is disabled.</p>' : `<div class="form-actions"><button class="btn" data-allowlist-add="${esc(name)}">Add entry</button><button class="btn danger" data-allowlist-remove data-allowlist-name="${esc(name)}">Delete allowlist</button></div>`}`);
+        <thead><tr><th>${t('Address')}</th><th>${t('Comment')}</th><th>${t('Expires')}</th>${editable ? '<th></th>' : ''}</tr></thead>
+        <tbody>${items}</tbody></table></div>` : `<div class="empty">${t('No entries')}</div>`}
+      ${editable ? `<div class="form-actions"><button class="btn" data-allowlist-add="${esc(name)}">${t('Add entry')}</button><button class="btn danger push" data-allowlist-remove data-allowlist-name="${esc(name)}">${t('Delete allowlist')}</button></div>` : `<p class="hint mt-16">${t('Managed by the CrowdSec Console, so it cannot be edited here.')}</p>`}`);
   } catch (error) {
     if (!modal.isConnected || error.name === 'AbortError') return;
-    openModal(`Allowlist ${name}`, errorBox(error.message));
+    openModal(title, errorBox(error.message));
   }
 }
 
@@ -1876,31 +1784,29 @@ async function renderBlocklist() {
   const signal = viewController.signal;
 
   view.innerHTML = `
-    ${pageHeader('Shared blocklist', 'Decisions exchanged through your own blocklist server.', '<button class="btn" id="share-decision">Share decision</button>')}
-    ${filterPanelOpen('blocklist')}<form id="blocklist-filters" class="form-grid">
-      <div class="field"><label for="bl-value">Value</label><input id="bl-value" type="text"></div>
-      <div class="field"><label for="bl-scenario">Scenario</label><input id="bl-scenario" type="text"></div>
-      <div class="field"><label for="bl-limit">Limit</label><select id="bl-limit"><option>100</option><option selected>200</option><option>500</option><option>1000</option></select></div>
-      <div class="field"><button class="btn" type="submit">Apply</button></div></form>${filterPanelClose()}
-    ${filterChips('blocklist')}
-    <div class="cards" id="blocklist-stats"></div>
+    ${pageHeader(t('Shared blocklist'), t('Decisions your engines share through your own blocklist server.'), `<button class="btn" id="share-decision"><svg class="btn-icon" viewBox="0 0 24 24"><use href="#i-plus"/></svg>${t('Share decision')}</button>`)}
+    ${filterBar('blocklist-filters', `
+      ${field('bl-value', t('Address'), '<input id="bl-value" type="text" placeholder="1.2.3.4">')}
+      ${field('bl-scenario', t('Scenario'), '<input id="bl-scenario" type="text">')}
+      ${field('bl-limit', t('Limit'), select('bl-limit', [['100', '100'], ['200', '200', true], ['500', '500'], ['1000', '1000']]))}`)}
+    <div id="blocklist-chips">${filterChips('blocklist')}</div>
+    <div class="figures" id="blocklist-stats"></div>
     <div class="panel">
-      <div class="panel-head"><h3>Entries</h3><span class="hint" id="blocklist-count"></span></div>
+      <div class="panel-head"><h3>${t('Entries')}</h3><span class="hint" id="blocklist-count"></span></div>
       <div id="blocklist-decisions">${spinner()}</div>
     </div>
     <div class="panel">
-      <div class="panel-head"><h3>Registered engines</h3></div>
+      <div class="panel-head"><h3>${t('Connected engines')}</h3></div>
       <div id="blocklist-machines">${spinner()}</div>
     </div>`;
 
-  $('#share-decision').addEventListener('click', () => showDecisionForm('blocklist', async () => route()));
+  $('#share-decision').addEventListener('click', () => showDecisionForm('blocklist', refreshView));
   Object.entries(state.filters.blocklist || {}).forEach(([key, value]) => { const input = $(`#bl-${key}`); if (input) input.value = value; });
   const filters = new URLSearchParams(state.filters.blocklist || {});
-  $('#blocklist-filters')?.addEventListener('submit', (event) => {
-    event.preventDefault();
+  mountFilterBar('blocklist-filters', () => {
     const params = new URLSearchParams();
     filterFields.blocklist.forEach((key) => { const value = $(`#bl-${key}`).value.trim(); if (value) params.set(key, value); });
-    rememberFilters('blocklist', params); updateFilterBadge('blocklist'); route();
+    rememberFilters('blocklist', params); route();
   });
 
   const [stats, decisions, machines] = await Promise.all([
@@ -1910,42 +1816,36 @@ async function renderBlocklist() {
   ]);
   signal.throwIfAborted();
 
-  if (stats.error) {
-    $('#blocklist-stats').innerHTML = errorBox(stats.error, true);
-  } else {
-    $('#blocklist-stats').innerHTML = `
-      <div class="card"><div class="label">Entries</div><div class="value">${fmtNum(stats.active_decisions)}</div></div>
-      <div class="card"><div class="label">Engines</div><div class="value">${fmtNum(stats.machines)}</div></div>
-      <div class="card"><div class="label">Revision</div><div class="value">${fmtNum(stats.revision)}</div></div>`;
-  }
+  $('#blocklist-stats').innerHTML = stats.error ? errorBox(stats.error, true)
+    : `${figure(t('Entries'), fmtNum(stats.active_decisions))}${figure(t('Engines'), fmtNum(stats.machines))}`;
 
   const entries = (decisions.decisions || []).map((decision) => `
     <tr>
       <td class="mono">${esc(decision.value)}</td>
-      <td>${esc(decision.scope)}</td>
-      <td class="mono">${esc(decision.scenario)}</td>
-      <td class="mono">${esc(fmtDuration(decision.duration))}</td>
-      <td class="mono" data-sort="${sortDate(decision.until)}">${esc(fmtDate(decision.until))}</td>
-      <td>${esc(decision.source)}</td>
-      <td><button class="btn danger" data-blocklist-id="${decision.id}" type="button">Remove</button></td>
+      <td class="wrap-cell col-scenario">${esc(decision.scenario)}</td>
+      <td class="nowrap" data-sort="${sortDate(decision.until)}" title="${esc(fmtDate(decision.until))}">${esc(fmtDuration(decision.duration))}</td>
+      <td class="col-origin">${esc(decision.source)}</td>
+      <td class="cell-action"><button class="btn secondary" data-blocklist-id="${decision.id}" type="button">${t('Remove')}</button></td>
     </tr>`).join('');
 
   $('#blocklist-decisions').innerHTML = decisions.error ? errorBox(decisions.error, true) : entries
-    ? `<div class="table-wrap"><table>
-        <thead><tr><th>Value</th><th>Scope</th><th>Scenario</th><th>Duration</th><th>Until</th><th>Source</th><th></th></tr></thead>
+    ? `<div class="table-wrap"><table class="list-table">
+        <thead><tr><th>${t('Address')}</th><th class="col-scenario">${t('Scenario')}</th><th>${t('Expires')}</th><th class="col-origin">${t('Source')}</th><th class="cell-action"></th></tr></thead>
         <tbody>${entries}</tbody></table></div>`
-    : '<div class="empty">No shared decisions</div>';
+    : `<div class="empty">${t('No shared decisions')}</div>`;
 
-  $('#blocklist-count').textContent = decisions.error ? 'Unavailable' : `${(decisions.decisions || []).length} shown · limit ${filters.get('limit') || 200}${(decisions.decisions || []).length >= Number(filters.get('limit') || 200) ? ' · limit reached' : ''}`;
+  const count = (decisions.decisions || []).length;
+  const limit = Number(filters.get('limit') || 200);
+  $('#blocklist-count').textContent = decisions.error ? t('unavailable') : `${t('{0} shown', fmtNum(count))}${count >= limit ? `, ${t('limit reached')}` : ''}`;
 
   $$('button[data-blocklist-id]').forEach((button) => {
     button.addEventListener('click', async () => {
-      if (!confirm('Remove this entry from the shared blocklist?')) return;
+      if (!confirm(t('Remove this entry from the shared blocklist?'))) return;
       button.disabled = true;
 
       try {
         await api(`/api/blocklist/decisions/${button.dataset.blocklistId}`, { method: 'DELETE' });
-        toast('Entry removed', 'ok');
+        toast(t('Entry removed'), 'ok');
         if (!signal.aborted) route();
       } catch (error) {
         toast(error.message, 'error');
@@ -1957,14 +1857,14 @@ async function renderBlocklist() {
 
   const engineRows = (machines.machines || []).map((machine) => `
     <tr>
-      <td class="mono">${esc(machine.machine_id)}</td>
+      <td>${esc(machine.machine_id)}</td>
       <td class="mono">${esc(machine.last_ip)}</td>
-      <td data-sort="${sortDate(machine.last_seen)}">${esc(machine.last_seen && !machine.last_seen.startsWith('0001') ? relTime(machine.last_seen) : 'never')}</td>
+      <td data-sort="${sortDate(machine.last_seen)}">${esc(machine.last_seen && !machine.last_seen.startsWith('0001') ? relTime(machine.last_seen) : t('never'))}</td>
     </tr>`).join('');
 
   $('#blocklist-machines').innerHTML = machines.error ? errorBox(machines.error, true) : engineRows
-    ? `<div class="table-wrap"><table><thead><tr><th>Machine</th><th>Last IP</th><th>Last seen</th></tr></thead><tbody>${engineRows}</tbody></table></div>`
-    : '<div class="empty">No engine registered yet</div>';
+    ? `<div class="table-wrap"><table data-no-export><thead><tr><th>${t('Machine')}</th><th>${t('Address')}</th><th>${t('Last seen')}</th></tr></thead><tbody>${engineRows}</tbody></table></div>`
+    : `<div class="empty">${t('No engine registered yet')}</div>`;
 }
 
 /* ---------------- configuration ---------------- */
@@ -1977,24 +1877,21 @@ async function renderConfig() {
   currentConfig = { name: null, content: '' };
 
   view.innerHTML = `
-    ${pageHeader('Configuration', 'Edit the engine configuration and reload it.', `
-      <button class="btn secondary" id="config-check">Check saved config</button><button class="btn secondary" id="config-reload">Reload engine</button>`)}
+    ${systemHeader(t('Edit the engine configuration, check it and apply it.'))}
     <div class="split">
-      <div class="panel">
-        <div class="panel-head"><h3>Files</h3></div>
-        <div class="panel-body"><div class="file-list" id="config-files">${spinner()}</div></div>
-      </div>
-      <div class="panel">
-        <div class="panel-head">
-          <h3 id="config-title">Select a file</h3>
+      <div class="file-list" id="config-files" aria-label="${t('Files')}">${spinner()}</div>
+      <div>
+        <div class="block-head">
+          <h3 id="config-title">${t('Select a file')}</h3>
           <span class="hint" id="config-meta"></span>
         </div>
-        <div class="panel-body">
-          <textarea class="editor" id="config-editor" aria-labelledby="config-title" spellcheck="false" placeholder="Choose a file on the left" disabled></textarea>
-          <div class="editor-actions">
-            <span class="hint" id="config-status" role="status"></span>
-            <button class="btn secondary" data-config-preview>Review changes</button><button class="btn" id="config-save" disabled>Save</button>
-          </div>
+        <textarea class="editor" id="config-editor" aria-labelledby="config-title" spellcheck="false" disabled></textarea>
+        <p class="hint" id="config-status" role="status"></p>
+        <div class="editor-actions">
+          <button class="btn secondary" data-config-preview>${t('Review changes')}</button>
+          <button class="btn" id="config-save" disabled>${t('Save')}</button>
+          <button class="btn secondary push" id="config-check">${t('Check')}</button>
+          <button class="btn secondary" id="config-reload">${t('Reload engine')}</button>
         </div>
       </div>
     </div>`;
@@ -2004,7 +1901,7 @@ async function renderConfig() {
   $('#config-files').innerHTML = data.files.map((file) => `
     <button data-file="${esc(file.name)}" class="${file.name === currentConfig.name ? 'active' : ''}">
       <span>${esc(file.name)}</span>
-      ${file.exists ? '' : '<span class="missing">missing</span>'}
+      ${file.exists ? '' : `<span class="missing">${t('missing')}</span>`}
     </button>`).join('');
 
   $$('#config-files button').forEach((button) => {
@@ -2019,7 +1916,7 @@ async function renderConfig() {
     $('#config-save').disabled = !isDirty();
     $('#config-reload').disabled = isDirty();
     $('#config-check').disabled = isDirty();
-    $('#config-status').textContent = isDirty() ? 'Unsaved changes · save before reloading' : '';
+    $('#config-status').textContent = isDirty() ? t('Unsaved changes. Save them before you check or reload.') : '';
   });
 
   $('#config-reload').addEventListener('click', async () => {
@@ -2027,7 +1924,7 @@ async function renderConfig() {
     button.disabled = true;
     try {
       const result = await api('/api/reload', { method: 'POST' });
-      toast(result.output || result.message, 'ok');
+      toast(result.output || t('Engine reloaded'), 'ok');
     } catch (error) {
       toast(error.message, 'error');
     } finally {
@@ -2058,7 +1955,7 @@ async function loadConfigFile(name) {
 
     editor.value = currentConfig.content;
     $('#config-title').textContent = name;
-    $('#config-meta').textContent = `${file.size} bytes · ${fmtDate(file.modified)}`;
+    $('#config-meta').textContent = t('Changed {0}', fmtDate(file.modified));
     $('#config-status').textContent = '';
     $('#config-reload').disabled = false;
     if ($('#config-check')) $('#config-check').disabled = false;
@@ -2096,8 +1993,8 @@ async function saveConfigFile() {
     });
     if (!editor.isConnected) return;
     currentConfig.content = content;
-    $('#config-status').textContent = 'Saved · reload the engine to apply';
-    toast('Configuration saved. Reload the engine to apply it.', 'ok');
+    $('#config-status').textContent = t('Saved. Check it, then reload the engine.');
+    toast(t('Configuration saved'), 'ok');
   } catch (error) {
     toast(error.message, 'error');
   } finally {
@@ -2136,7 +2033,7 @@ function renderWorldMap(geoPoints, byCountry) {
   const countriesWithData = values.length;
 
   if (countriesWithData === 0 && (geoPoints || []).length === 0) {
-    return '<div class="empty">No GeoIP data yet. Enable the geoip-enrich parser and provide GeoLite2 data.</div>';
+    return `<div class="empty">${t('No country data yet. Install the crowdsecurity/geoip-enrich parser to see where attacks come from.')}</div>`;
   }
 
   let countryLayer = '';
@@ -2144,8 +2041,7 @@ function renderWorldMap(geoPoints, byCountry) {
   if (typeof COUNTRY_PATHS !== 'undefined' && Object.keys(COUNTRY_PATHS).length > 0) {
     countryLayer = Object.entries(COUNTRY_PATHS).map(([iso, path]) => {
       const count = counts[iso] || 0;
-      const name = (COUNTRY_CENTROIDS[iso] || [0, 0, iso])[2];
-      const title = count > 0 ? `${name}: ${count} alert(s)` : name;
+      const title = count > 0 ? `${countryName(iso)}: ${t('{0} alerts', fmtNum(count))}` : countryName(iso);
       const { opacity } = mapIntensity(count, max);
       const className = count > 0 ? 'map-country has-data' : 'map-country';
       const style = count > 0 ? ` style="--intensity:${opacity}"` : '';
@@ -2156,7 +2052,7 @@ function renderWorldMap(geoPoints, byCountry) {
   // Small dots keep the exact cluster visible on top of the country shading.
   const dots = (geoPoints || []).map((point) => {
     const [x, y] = projectGeo(point.lat, point.lon);
-    const label = point.country ? `${point.country}: ${point.count} alert(s)` : `${point.count} alert(s)`;
+    const label = point.country ? `${countryName(point.country)}: ${t('{0} alerts', fmtNum(point.count))}` : t('{0} alerts', fmtNum(point.count));
     return `<circle class="map-dot" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="1.2"><title>${esc(label)}</title></circle>`;
   }).join('');
 
@@ -2173,63 +2069,16 @@ function renderWorldMap(geoPoints, byCountry) {
   }
 
   return `
-    <svg class="worldmap" viewBox="0 0 360 180" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Origin of the detected attacks">
+    <svg class="worldmap" viewBox="0 0 360 180" preserveAspectRatio="xMidYMid meet" role="img" aria-label="${t('Where attacks come from')}">
       <g class="map-graticule">${graticule.join('')}</g>
       <path class="map-land" d="${WORLD_MAP_PATH}"/>
       <g>${countryLayer}</g>
       <g class="map-dots">${dots}</g>
     </svg>
     <div class="map-legend">
-      <span>few</span>
+      <span>${t('few')}</span>
       <span class="map-scale"></span>
-      <span>many</span>
-      <span>${countriesWithData} countries, ${(geoPoints || []).length} location(s)</span>
-    </div>`;
-}
-
-async function renderGeo() {
-  const view = $('#view');
-
-  view.innerHTML = `
-    ${pageHeader('Geo', 'Where the detected sources are located.', `
-      <select id="geo-range" aria-label="Time range">
-        ${['6h', '24h', '7d', '30d'].map((r) => `<option value="${r}" ${r === state.range ? 'selected' : ''}>Last ${r}</option>`).join('')}
-      </select>`)}
-    <div id="geo-body">${spinner()}</div>`;
-
-  $('#geo-range').addEventListener('change', (event) => {
-    state.range = event.target.value;
-    route();
-  });
-
-  const data = await api(`/api/overview?since=${encodeURIComponent(state.range)}`);
-  const alerts = data.alerts;
-  const countries = alerts.by_country || [];
-  const topCountry = countries[0] ? `${flag(countries[0].name)} ${countries[0].name}` : '—';
-
-  state.cache.updatedAt = data.generated_at;
-
-  $('#geo-body').innerHTML = `
-    <div class="cards">
-      ${statCard(`Alerts (${state.range})`, fmtNum(alerts.total), `${fmtNum(alerts.events)} events`)}
-      ${statCard('Countries', fmtNum(countries.length), 'distinct source countries')}
-      ${statCard('Top country', topCountry, countries[0] ? `${fmtNum(countries[0].count)} alert(s)` : 'no geo data')}
-      ${statCard('Locations', fmtNum((alerts.geo || []).length), 'map clusters')}
-    </div>
-
-    <div class="panel map-panel map-large">
-      <div class="panel-head"><h3>Origin map</h3><span class="hint">GeoLite2 via the geoip-enrich parser</span></div>
-      <div class="panel-body">${renderWorldMap(alerts.geo, countries)}</div>
-    </div>
-
-    <div class="grid-2">
-      ${section('Top countries', renderCountryList(countries))}
-      ${section('Top networks (AS)', renderBarList(alerts.by_as))}
-    </div>
-
-    <div class="panel">
-      <div class="panel-head"><h3>Recent alerts with geo</h3><a href="#/alerts">All alerts</a></div>
-      <div class="table-wrap">${renderAlertsTable(data.recent_alerts, false)}</div>
+      <span>${t('many')}</span>
     </div>`;
 }
 
@@ -2239,86 +2088,70 @@ async function renderInfrastructure() {
   const view = $('#view');
 
   view.innerHTML = `
-    ${pageHeader('Infrastructure', 'Engines, bouncers and how they talk to the API.')}
+    ${systemHeader(t('Is every part running and talking to the others?'))}
     <div id="infra-body">${spinner()}</div>`;
 
-  const infra = await api('/api/infra');
+  const [infra, overview] = await Promise.all([
+    api('/api/infra'),
+    // The tables below stay useful when the overview cannot be built.
+    api('/api/overview?since=1h').catch((error) => { if (error.name === 'AbortError') throw error; return null; }),
+  ]);
   state.cache.updatedAt = infra.generated_at;
   infra.machines ||= [];
   infra.bouncers ||= [];
   const machinesAvailable = infra.db && infra.available?.machines !== false;
   const bouncersAvailable = infra.db && infra.available?.bouncers !== false;
-  let metrics = null;
-
-  try {
-    metrics = (await api('/api/metrics')).summary;
-  } catch (error) {
-    if (error.name === 'AbortError') throw error;
-    metrics = null;
-  }
-
+  const metrics = overview?.metrics;
   const cutoff = Date.now() - 5 * 60 * 1000;
-  const machinesOnline = infra.machines.filter((m) => m.last_heartbeat && new Date(m.last_heartbeat).getTime() > cutoff).length;
-  const bouncersActive = infra.bouncers.filter((b) => b.last_pull && new Date(b.last_pull).getTime() > cutoff).length;
+  const recent = (iso) => iso && new Date(iso).getTime() > cutoff;
 
   const machineRows = infra.machines.map((machine) => `
     <tr>
-      <td class="mono ellipsis" title="${esc(machine.machine_id)}">${esc(machine.machine_id)}</td>
-      <td class="mono">${esc(machine.version || '—')}</td>
-      <td>${esc([machine.osname, machine.osversion].filter(Boolean).join(' ') || '—')}</td>
-      <td title="${esc(machine.scenarios || '')}">${(machine.scenarios || '').split(',').filter(Boolean).length}</td>
-      <td data-sort="${sortDate(machine.last_heartbeat)}">${machine.last_heartbeat ? relTime(machine.last_heartbeat) : 'never'}</td>
-      <td class="mono">${esc(machine.ip_address || '—')}</td>
-      <td>${machine.validated ? badge('valid', 'ok') : badge('pending', 'warn')}</td>
+      <td class="ellipsis" title="${esc(machine.machine_id)}">${esc(machine.machine_id)}</td>
+      <td>${isEngine(machine) ? t('Engine') : t('API client')}</td>
+      <td data-sort="${sortDate(machine.last_heartbeat)}">${machine.last_heartbeat ? relTime(machine.last_heartbeat) : t('never')}</td>
+      <td>${machine.validated ? statusBadge(recent(machine.last_heartbeat), t('online'), t('idle')) : badge(t('not validated'), 'warn')}</td>
+      <td class="col-version">${esc(machine.version || '—')}</td>
+      <td class="col-os">${esc([machine.osname, machine.osversion].filter(Boolean).join(' ') || '—')}</td>
+      <td class="col-ip mono">${esc(machine.ip_address || '—')}</td>
     </tr>`).join('');
 
   const bouncerRows = infra.bouncers.map((bouncer) => `
     <tr>
-      <td class="mono">${esc(bouncer.name)}</td>
-      <td>${esc(bouncer.type || '—')}</td>
-      <td class="mono">${esc(bouncer.version || '—')}</td>
-      <td>${esc([bouncer.osname, bouncer.osversion].filter(Boolean).join(' ') || '—')}</td>
-      <td class="mono">${esc(bouncer.ip_address || '—')}</td>
-      <td data-sort="${sortDate(bouncer.last_pull)}">${bouncer.last_pull ? relTime(bouncer.last_pull) : 'never'}</td>
-      <td>${bouncer.revoked ? badge('revoked', 'ban') : statusBadge(bouncer.last_pull && new Date(bouncer.last_pull).getTime() > cutoff, 'active', 'idle')}</td>
+      <td>${esc(bouncer.name)}</td>
+      <td class="col-type">${esc(bouncer.type || '—')}</td>
+      <td data-sort="${sortDate(bouncer.last_pull)}">${bouncer.last_pull ? relTime(bouncer.last_pull) : t('never')}</td>
+      <td>${bouncer.revoked ? badge(t('revoked'), 'ban') : statusBadge(recent(bouncer.last_pull), t('active'), t('idle'))}</td>
+      <td class="col-version">${esc(bouncer.version || '—')}</td>
+      <td class="col-ip mono">${esc(bouncer.ip_address || '—')}</td>
     </tr>`).join('');
 
-  const features = metrics && metrics.features && metrics.features.length
-    ? metrics.features.map((feature) => `<span class="badge">${esc(feature)}</span>`).join(' ')
-    : '<span class="hint">no metric data</span>';
-
   $('#infra-body').innerHTML = `
-    <div class="cards">
-      ${statCard('Machines', machinesAvailable ? `${machinesOnline}/${infra.machines.length}` : '—', 'online (< 5 min)')}
-      ${statCard('Bouncers', bouncersAvailable ? `${bouncersActive}/${infra.bouncers.length}` : '—', 'active (< 5 min)')}
-      ${metrics ? statCard('LAPI requests', metricNumber(metrics, 'lapi_requests', 'cs_lapi_route_requests_total'), 'counter since reset') : ''}
-      ${metrics ? statCard('Bouncer requests', metricNumber(metrics, 'bouncer_requests', 'cs_lapi_bouncer_requests_total'), 'counter since reset') : ''}
+    <section class="block"><h3>${t('Services')}</h3>
+      ${overview ? renderHealth(overview) : errorBox(t('The service status could not be loaded.'), true)}
+    </section>
+
+    <div class="panel">
+      <div class="panel-head"><h3>${t('Machines')}</h3></div>
+      ${!machinesAvailable ? errorBox(infra.errors?.machines || t('Machine data needs a readable SQLite database. Set data.db_path in webui.yaml.')) : infra.machines.length ? `<div class="table-wrap"><table data-no-export>
+        <thead><tr><th>${t('Name')}</th><th>${t('Role')}</th><th>${t('Last seen')}</th><th>${t('State')}</th><th class="col-version">${t('Version')}</th><th class="col-os">${t('System')}</th><th class="col-ip">${t('Address')}</th></tr></thead>
+        <tbody>${machineRows}</tbody></table></div>` : `<div class="empty">${t('No machines registered')}</div>`}
     </div>
 
     <div class="panel">
-      <div class="panel-head"><h3>Machines</h3><span class="hint">${infra.db ? 'from the LAPI database' : 'database not readable'}</span></div>
-      ${!machinesAvailable ? errorBox(infra.errors?.machines || 'Machine data unavailable: configure a readable SQLite database.') : infra.machines.length ? `<div class="table-wrap"><table>
-        <thead><tr><th>Machine</th><th>Version</th><th>OS</th><th>Scenarios</th><th>Last seen</th><th>IP</th><th>State</th></tr></thead>
-        <tbody>${machineRows}</tbody></table></div>` : '<div class="empty">No machines registered</div>'}
+      <div class="panel-head"><h3>${t('Bouncers')}</h3></div>
+      ${!bouncersAvailable ? errorBox(infra.errors?.bouncers || t('Bouncer data needs a readable SQLite database. Set data.db_path in webui.yaml.')) : infra.bouncers.length ? `<div class="table-wrap"><table data-no-export>
+        <thead><tr><th>${t('Name')}</th><th class="col-type">${t('Type')}</th><th>${t('Last pull')}</th><th>${t('State')}</th><th class="col-version">${t('Version')}</th><th class="col-ip">${t('Address')}</th></tr></thead>
+        <tbody>${bouncerRows}</tbody></table></div>` : `<div class="empty"><p>${t('No bouncer connected yet. Without one, decisions are not enforced.')}</p>
+        <button class="btn secondary" type="button" data-copy="cscli bouncers add my-bouncer">${t('Copy command: {0}', 'cscli bouncers add my-bouncer')}</button></div>`}
     </div>
 
-    <div class="panel">
-      <div class="panel-head"><h3>Bouncers</h3></div>
-      ${!bouncersAvailable ? errorBox(infra.errors?.bouncers || 'Bouncer data unavailable: configure a readable SQLite database.') : infra.bouncers.length ? `<div class="table-wrap"><table>
-        <thead><tr><th>Name</th><th>Type</th><th>Version</th><th>OS</th><th>IP</th><th>Last pull</th><th>State</th></tr></thead>
-        <tbody>${bouncerRows}</tbody></table></div>` : '<div class="empty">No bouncers registered</div>'}
+    ${metrics ? `<div class="grid-3">
+      ${section(t('Requests per route'), renderBarList(metrics.top_routes))}
+      ${section(t('Requests per machine'), renderBarList(metrics.top_machines))}
+      ${section(t('Requests per bouncer'), renderBarList(metrics.top_bouncers))}
     </div>
-
-    <div class="grid-3">
-      ${section('LAPI routes', renderBarList(metrics ? metrics.top_routes : []))}
-      ${section('Chattiest machines', renderBarList(metrics ? metrics.top_machines : []))}
-      ${section('Chattiest bouncers', renderBarList(metrics ? metrics.top_bouncers : []))}
-    </div>
-
-    <div class="panel">
-      <div class="panel-head"><h3>Enabled features</h3></div>
-      <div class="panel-body">${features}</div>
-    </div>`;
+    ${metrics.features?.length ? `<section class="block"><h3>${t('Enabled features')}</h3><p>${metrics.features.map((feature) => badge(feature)).join(' ')}</p></section>` : ''}` : ''}`;
 }
 
 /* ---------------- metrics ---------------- */
@@ -2327,7 +2160,7 @@ async function renderMetrics() {
   const view = $('#view');
 
   view.innerHTML = `
-    ${pageHeader('Metrics', 'Prometheus counters since the engine last reset them. Unparsed lines can be normal and are not automatically parser errors.', '<span class="hint" id="metrics-fetched"></span>')}
+    ${systemHeader(t('Counters since the engine started. Some unparsed lines are normal.'))}
     <div id="metrics-body">${spinner()}</div>`;
 
   let data;
@@ -2336,56 +2169,48 @@ async function renderMetrics() {
     data = await api('/api/metrics');
   } catch (error) {
     if (error.name === 'AbortError') throw error;
-    $('#metrics-body').innerHTML = errorBox(`Could not scrape metrics: ${error.message}. Enable prometheus in config.yaml and check data.metrics_url.`, true);
+    $('#metrics-body').innerHTML = errorBox(`${t('Metrics could not be read. Enable prometheus in config.yaml and check data.metrics_url in webui.yaml.')} (${error.message})`, true);
     return;
   }
 
   state.cache.updatedAt = data.fetched_at;
   const m = data.summary;
-  $('#metrics-fetched').textContent = `${fmtNum(data.samples)} series`;
 
   const koRate = m.parser_hits > 0 && (!m.present || m.present.cs_parser_hits_ko_total) ? ((m.parser_ko / m.parser_hits) * 100).toFixed(1) : null;
   const avgParse = m.avg_parse_ms != null ? `${m.avg_parse_ms.toFixed(2)} ms` : '—';
-  const lastPull = m.capi_last_pull ? relTime(m.capi_last_pull) : m.present && !m.present.cs_capi_last_pull_timestamp ? '—' : 'never';
+  const lastPull = m.capi_last_pull ? relTime(m.capi_last_pull) : m.present && !m.present.cs_capi_last_pull_timestamp ? '—' : t('never');
 
   $('#metrics-body').innerHTML = `
-    <div class="cards">
-      ${statCard('Parser hits', metricNumber(m, 'parser_hits', 'cs_parser_hits_total'), 'lines entering parsing')}
-      ${statCard('Parsed OK', metricNumber(m, 'parser_ok', 'cs_parser_hits_ok_total'), 'successfully parsed')}
-      ${statCard('Unparsed lines', metricNumber(m, 'parser_ko', 'cs_parser_hits_ko_total'), koRate == null ? 'percentage unavailable' : `${koRate}% of hits`)}
-      ${statCard('Avg parse time', avgParse, 'per line')}
-      ${statCard('Active buckets', metricNumber(m, 'buckets_current', 'cs_buckets'), `${metricNumber(m, 'bucket_overflows', 'cs_bucket_overflowed_total')} overflows total`)}
-      ${statCard('Acquisition lines', metricNumber(m, 'acquisition_lines', 'cs_filesource_hits_total'), 'read from sources')}
-      ${statCard('LAPI requests', metricNumber(m, 'lapi_requests', 'cs_lapi_route_requests_total'), 'all routes')}
-      ${statCard('CAPI last pull', lastPull, `${metricNumber(m, 'capi_errors', 'cs_capi_errors_total')} errors`)}
-    </div>
-
-    <div class="grid-2">
-      ${section('Top parsers by hits', renderBarList(m.top_nodes))}
-      ${section('Top parsers by unparsed lines', renderBarList(m.top_nodes_ko))}
-    </div>
-
-    <div class="grid-2">
-      ${section('Active buckets', renderBarList(m.top_buckets))}
-      ${section('Bucket overflows', renderBarList(m.top_overflows))}
+    <div class="figures">
+      ${figure(t('Lines read'), metricNumber(m, 'acquisition_lines', 'cs_filesource_hits_total'))}
+      ${figure(t('Lines parsed'), metricNumber(m, 'parser_ok', 'cs_parser_hits_ok_total'), t('{0} per line', avgParse))}
+      ${figure(t('Unparsed lines'), metricNumber(m, 'parser_ko', 'cs_parser_hits_ko_total'), koRate == null ? '' : `${koRate}%`)}
+      ${figure(t('Scenarios triggered'), metricNumber(m, 'bucket_overflows', 'cs_bucket_overflowed_total'), t('{0} buckets open', metricNumber(m, 'buckets_current', 'cs_buckets')))}
     </div>
 
     <div class="panel">
-      <div class="panel-head"><h3>Log source diagnostics</h3><span class="hint">— = metric not exported; zero activity can be normal</span></div>
-      ${renderMetricRows(m.sources, [['read', 'Read'], ['parsed', 'Parsed'], ['unparsed', 'Unparsed'], ['poured', 'Poured into buckets'], ['allowlisted', 'Allowlisted']])}
+      <div class="panel-head"><h3>${t('Log sources')}</h3><span class="hint">${t('— means not measured')}</span></div>
+      ${renderMetricRows(m.sources, [['read', t('Read')], ['parsed', t('Parsed')], ['unparsed', t('Unparsed')], ['poured', t('Sent to scenarios')], ['allowlisted', t('Allowlisted')]])}
     </div>
     ${m.appsec?.length || m.appsec_rules?.length ? `<div class="panel">
-      <div class="panel-head"><h3>AppSec</h3><span class="hint">counters since reset</span></div>
-      ${renderMetricRows(m.appsec, [['processed', 'Processed'], ['blocked', 'Blocked'], ['requested', 'Challenges requested'], ['accepted', 'Challenges accepted'], ['rejected', 'Challenges rejected']])}
-      <div class="panel-body"><h4>Most triggered AppSec rules</h4>${renderBarList(m.appsec_rules)}</div></div>` : ''}
+      <div class="panel-head"><h3>${t('Web application firewall')}</h3></div>
+      ${renderMetricRows(m.appsec, [['processed', t('Processed')], ['blocked', t('Blocked')], ['requested', t('Challenges requested')], ['accepted', t('Challenges accepted')], ['rejected', t('Challenges rejected')]])}
+      <div class="panel-body"><h4>${t('Most triggered rules')}</h4>${renderBarList(m.appsec_rules)}</div></div>` : ''}
+
     <div class="grid-2">
-      ${section('Acquisition sources', renderBarList(m.top_sources))}
-      ${section('Pipeline health', `<dl class="kv m0">
-            <dt>Postoverflow queue</dt><dd>${metricNumber(m, 'postoverflow_queue', 'cs_postoverflow_queue_depth')} waiting</dd>
-            <dt>Postoverflow dropped</dt><dd>${metricNumber(m, 'postoverflow_dropped', 'cs_postoverflow_dropped_total')}</dd>
-            <dt>Bucket pours</dt><dd>${metricNumber(m, 'bucket_poured', 'cs_bucket_poured_total')}</dd>
-            <dt>CAPI errors</dt><dd>${metricNumber(m, 'capi_errors', 'cs_capi_errors_total')}</dd>
-            <dt>Version</dt><dd class="mono">${esc(m.version || '—')}</dd>
+      ${section(t('Parsers by lines'), renderBarList(m.top_nodes))}
+      ${section(t('Parsers by unparsed lines'), renderBarList(m.top_nodes_ko))}
+      ${section(t('Triggered scenarios'), renderBarList(m.top_overflows))}
+      ${section(t('Open buckets'), renderBarList(m.top_buckets))}
+      ${section(t('Files and streams'), renderBarList(m.top_sources))}
+      ${section(t('Pipeline'), `<dl class="kv">
+            <dt>${t('Local API requests')}</dt><dd>${metricNumber(m, 'lapi_requests', 'cs_lapi_route_requests_total')}</dd>
+            <dt>${t('Community list fetched')}</dt><dd>${lastPull}</dd>
+            <dt>${t('Community list errors')}</dt><dd>${metricNumber(m, 'capi_errors', 'cs_capi_errors_total')}</dd>
+            <dt>${t('Postoverflows waiting')}</dt><dd>${metricNumber(m, 'postoverflow_queue', 'cs_postoverflow_queue_depth')}</dd>
+            <dt>${t('Postoverflows dropped')}</dt><dd>${metricNumber(m, 'postoverflow_dropped', 'cs_postoverflow_dropped_total')}</dd>
+            <dt>${t('Events sent to scenarios')}</dt><dd>${metricNumber(m, 'bucket_poured', 'cs_bucket_poured_total')}</dd>
+            <dt>${t('Version')}</dt><dd>${esc(m.version || '—')}</dd>
           </dl>`)}
     </div>`;
 }
@@ -2398,27 +2223,25 @@ let hubData = null;
 
 function hubBadges(item) {
   const itemState = item.enabled
-    ? '<span class="badge ok">active</span>'
-    : item.installed
-      ? '<span class="badge warn">inactive</span>'
-      : '<span class="badge off">not in use</span>';
+    ? badge(t('active'), 'ok')
+    : item.installed ? badge(t('inactive'), 'warn') : badge(t('not installed'), 'off');
 
   if (!item.tainted) return itemState;
 
-  return `${itemState} <span class="badge warn" title="changed by hand: an upgrade leaves it alone">edited</span>`;
+  return `${itemState} <span class="badge" title="${t('Changed by hand, upgrades leave it alone')}">${t('edited')}</span>`;
 }
 
 function hubBundles(item) {
-  if (!item.dependencies) return '<span class="hint">—</span>';
+  if (!item.dependencies) return '';
 
   return Object.entries(item.dependencies).map(([kind, count]) => `${count} ${kind}`).join(', ');
 }
 
 function hubActionButton(category, item) {
   const path = item.enabled ? '/api/hub/remove' : '/api/hub/install';
-  const label = item.enabled ? 'Remove' : item.installed ? 'Activate' : 'Install';
+  const label = item.enabled ? t('Remove') : item.installed ? t('Activate') : t('Install');
 
-  return `<button class="btn ${item.enabled ? 'danger' : ''}" data-hub-action data-path="${path}" ` +
+  return `<button class="btn secondary" data-hub-action data-path="${path}" ` +
     `data-category="${esc(category)}" data-name="${esc(item.name)}">${label}</button>`;
 }
 
@@ -2444,35 +2267,29 @@ function hubFilteredItems() {
 function renderHubLists() {
   const status = hubData;
   let available = status.collections.length;
-  let installed = 0;
   let enabled = 0;
-  let edited = 0;
+  let updates = 0;
 
   for (const item of status.collections) {
-    if (item.installed) installed += 1;
     if (item.enabled) enabled += 1;
-    if (item.tainted) edited += 1;
+    if (item.update_available) updates += 1;
   }
 
   for (const category of status.categories) {
     available += category.available;
-    installed += category.installed;
     enabled += category.enabled;
 
     for (const item of category.items) {
-      if (item.tainted) edited += 1;
+      if (item.update_available) updates += 1;
     }
   }
 
   $('#hub-summary').innerHTML = `
-    <div class="card"><div class="label">Hub index</div>
-      <div class="value compact">${status.index_missing ? 'missing' : esc(relTime(status.index_updated))}</div></div>
-    <div class="card"><div class="label">Items in the hub</div><div class="value">${fmtNum(available)}</div></div>
-    <div class="card"><div class="label">Active</div><div class="value">${fmtNum(enabled)}</div></div>
-    <div class="card"><div class="label">Downloaded</div><div class="value">${fmtNum(installed)}</div></div>
-    <div class="card"><div class="label">Edited by hand</div><div class="value" title="cscli will not overwrite these">${fmtNum(edited)}</div></div>`;
+    ${figure(t('Active'), fmtNum(enabled), t('of {0} available', fmtNum(available)))}
+    ${figure(t('Updates available'), fmtNum(updates))}
+    ${figure(t('Index updated'), status.index_missing ? t('missing') : relTime(status.index_updated))}`;
 
-  $('#hub-category').innerHTML = ['<option value="">all types</option>']
+  $('#hub-category').innerHTML = [`<option value="">${t('All types')}</option>`]
     .concat([...status.categories.map((category) => category.name), 'collections']
       .map((name) => `<option value="${esc(name)}" ${hubFilter.category === name ? 'selected' : ''}>${esc(name)}</option>`))
     .join('');
@@ -2480,37 +2297,35 @@ function renderHubLists() {
   const items = hubFilteredItems();
   const rows = items.map((item) => `
     <tr>
-      <td class="hub-description"><span class="mono">${esc(item.name)}</span><div class="hub-inline">${hubBadges(item)}</div>${item.description ? `<div class="hint">${esc(item.description)}</div>` : ''}</td>
+      <td class="hub-description"><strong>${esc(item.name)}</strong><div class="hub-inline">${hubBadges(item)}</div>${item.description ? `<div class="hint">${esc(item.description)}</div>` : ''}${item.dependencies ? `<div class="hint">${hubBundles(item)}</div>` : ''}</td>
       <td class="col-type">${esc(item.category)}</td>
-      <td class="mono col-version">${esc(item.local_version || (item.installed ? 'unknown' : '—'))} → ${esc(item.version || '—')}${item.update_available ? ' ' + badge('update available', 'warn') : ''}</td>
+      <td class="col-version">${esc(item.local_version || item.version || '—')}${item.update_available ? ` ${badge(t('{0} available', item.version), 'sim')}` : ''}</td>
       <td class="col-state">${hubBadges(item)}</td>
-      <td class="hint col-bundles">${hubBundles(item)}</td>
-      <td class="col-actions"><div class="row-actions">${hubActionButton(item.category, item)}${item.update_available ? `<button class="btn secondary" data-hub-action data-path="/api/hub/upgrade" data-category="${esc(item.category)}" data-name="${esc(item.name)}">Upgrade</button>` : ''}</div></td>
+      <td class="cell-action"><div class="row-actions">${item.update_available ? `<button class="btn" data-hub-action data-path="/api/hub/upgrade" data-category="${esc(item.category)}" data-name="${esc(item.name)}">${t('Upgrade')}</button>` : ''}${hubActionButton(item.category, item)}</div></td>
     </tr>`).join('');
 
   $('#hub-items').innerHTML = rows
     ? `<div class="table-wrap hub-table"><table class="hub-list">
-        <thead><tr><th>Item</th><th class="col-type">Type</th><th class="col-version">Installed → available</th><th class="col-state">State</th><th class="col-bundles">Bundles</th><th class="col-actions"></th></tr></thead>
+        <thead><tr><th>${t('Name')}</th><th class="col-type">${t('Type')}</th><th class="col-version">${t('Version')}</th><th class="col-state">${t('State')}</th><th class="cell-action"></th></tr></thead>
         <tbody>${rows}</tbody></table></div>`
-    : '<div class="empty">Nothing matches: untick "installed only" to browse the whole hub</div>';
+    : `<div class="empty">${t('Nothing matches. Clear "Installed only" to browse the whole hub.')}</div>`;
 
-  $('#hub-count').textContent = `${fmtNum(items.length)} shown`;
+  $('#hub-count').textContent = t('{0} shown', fmtNum(items.length));
   enhanceTables($('#hub-items'));
 
   const locals = status.local_only || [];
 
   $('#hub-local').innerHTML = locals.length
-    ? `<div class="table-wrap"><table><thead><tr><th>File below ${esc(status.config_dir)}</th></tr></thead><tbody>` +
-      locals.map((file) => `<tr><td class="mono">${esc(file)}</td></tr>`).join('') + '</tbody></table></div>'
-    : '<div class="empty">Every file in the config tree comes from the hub</div>';
+    ? `<ul class="plain-list">${locals.map((file) => `<li class="mono">${esc(file)}</li>`).join('')}</ul>`
+    : `<p class="hint">${t('None. Every file comes from the hub.')}</p>`;
 
   $$('button[data-hub-action]').forEach((button) => {
     button.addEventListener('click', () => {
       const body = { category: button.dataset.category, name: button.dataset.name };
 
-      if (button.dataset.path === '/api/hub/upgrade' && !confirm(`Upgrade ${body.category}/${body.name} and reload the engine?`)) return;
+      if (button.dataset.path === '/api/hub/upgrade' && !confirm(t('Upgrade {0} and reload the engine?', body.name))) return;
 
-      if (button.dataset.path === '/api/hub/remove' && !confirm(`Remove ${body.category}/${body.name} and reload the engine?`)) return;
+      if (button.dataset.path === '/api/hub/remove' && !confirm(t('Remove {0} and reload the engine?', body.name))) return;
 
       hubAction(button.dataset.path, body, button);
     });
@@ -2525,13 +2340,13 @@ async function hubAction(path, body, button) {
   const controls = $$('button, input, select', $('#view')).map((item) => [item, item.disabled]);
   controls.forEach(([item]) => { item.disabled = true; });
 
-  if (button) button.textContent = 'Working…';
+  if (button) button.textContent = t('Working…');
 
   try {
     const result = await api(path, { method: 'POST', body });
 
     if (result.reload_error) {
-      toast(`${result.message} — the engine was NOT reloaded: ${result.reload_error}`, 'error');
+      toast(t('{0}. The engine was not reloaded: {1}', result.message, result.reload_error), 'error');
     } else {
       toast(result.reload ? `${result.message} · ${result.reload}` : result.message, 'ok');
     }
@@ -2549,25 +2364,21 @@ async function renderHub() {
   const view = $('#view');
 
   view.innerHTML = `
-    ${pageHeader('Hub', 'What the engine detects with: parsers, scenarios, contexts, collections.', `
-        <button class="btn secondary" data-hub-update>Refresh index</button>
-        <button class="btn secondary" data-hub-upgrade>Upgrade items</button>`)}
-    <div class="cards" id="hub-summary">${spinner()}</div>
-    <div class="panel">
-      <div class="panel-head"><h3>Items</h3><span class="hint" id="hub-count"></span></div>
-      <div class="panel-body">
-        <div class="toolbar mb-14">
-          <input type="text" id="hub-search" aria-label="Search hub items" placeholder="Filter by name or description" value="${esc(hubFilter.search)}" class="grow">
-          <select id="hub-category" aria-label="Item type"></select>
-          <label class="checkbox"><input type="checkbox" id="hub-installed" ${hubFilter.installedOnly ? 'checked' : ''}>Installed only</label>
-        </div>
-        <div id="hub-items">${spinner()}</div>
-      </div>
+    ${pageHeader(t('Hub'), t('The parsers and scenarios your engine detects attacks with.'), `
+        <button class="btn secondary" data-hub-update>${t('Refresh index')}</button>
+        <button class="btn secondary" data-hub-upgrade>${t('Upgrade all')}</button>`)}
+    <div class="figures" id="hub-summary">${spinner()}</div>
+    <div class="filter-bar">
+      ${field('hub-search', t('Search'), `<input type="search" id="hub-search" placeholder="${t('Name or description')}" value="${esc(hubFilter.search)}">`)}
+      ${field('hub-category', t('Type'), '<select id="hub-category"></select>')}
+      <label class="checkbox"><input type="checkbox" id="hub-installed" ${hubFilter.installedOnly ? 'checked' : ''}>${t('Installed only')}</label>
+      <span class="hint" id="hub-count" role="status"></span>
     </div>
-    <div class="panel">
-      <div class="panel-head"><h3>Files not from the hub</h3><span class="hint">added by hand, cscli does not manage them</span></div>
+    <div class="panel"><div id="hub-items">${spinner()}</div></div>
+    <section class="block">
+      <h3>${t('Your own files')}</h3>
       <div id="hub-local">${spinner()}</div>
-    </div>`;
+    </section>`;
 
   let status;
 
@@ -2575,7 +2386,7 @@ async function renderHub() {
     status = await api('/api/hub');
   } catch (error) {
     if (error.name === 'AbortError') throw error;
-    view.innerHTML = `${pageHeader('Hub', 'What the engine detects with.')}${errorBox(error.message, true)}`;
+    view.innerHTML = `${pageHeader(t('Hub'), '')}${errorBox(error.message, true)}`;
 
     return;
   }
@@ -2602,10 +2413,31 @@ async function renderHub() {
   $('[data-hub-update]').addEventListener('click', (event) => hubAction('/api/hub/update', {}, event.currentTarget));
 
   $('[data-hub-upgrade]').addEventListener('click', (event) => {
-    if (!confirm('Upgrade every installed hub item and reload the engine?')) return;
+    if (!confirm(t('Upgrade every installed item and reload the engine?'))) return;
 
     hubAction('/api/hub/upgrade', {}, event.currentTarget);
   });
 }
+
+// Static texts in index.html are English; swap them once at startup.
+function translatePage() {
+  if (document.documentElement) document.documentElement.lang = lang;
+  if (lang === 'en') return;
+  $$('[data-i18n]').forEach((el) => { el.textContent = t(el.textContent.trim()); });
+  $$('[data-i18n-label]').forEach((el) => {
+    el.setAttribute('aria-label', t(el.getAttribute('aria-label')));
+    if (el.title) el.title = t(el.title);
+  });
+}
+
+translatePage();
+applySidebar(sidebarCollapsed);
+
+// Every view is rendered from strings, so a reload is the whole switch. The
+// beforeunload guard still protects unsaved configuration edits.
+$('#lang-toggle')?.addEventListener('click', () => {
+  try { localStorage.setItem(LANG_KEY, lang === 'de' ? 'en' : 'de'); } catch { /* ignore */ }
+  location.reload();
+});
 
 boot();

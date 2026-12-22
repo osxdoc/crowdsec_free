@@ -659,3 +659,209 @@ test('the chart tooltip stays inside the frame on every side', () => {
   assert.equal(run('tooltipPlacement(12, 40, 170)'), 'below');
 });
 
+const page = readFileSync(new URL('assets/index.html', import.meta.url), 'utf8');
+const german = vm.runInNewContext(`${readFileSync(new URL('assets/de.js', import.meta.url), 'utf8')}; DE`);
+const plain = (value) => JSON.parse(JSON.stringify(value));
+
+test('every text has a German translation with the same placeholders', () => {
+  const keys = new Set([...source.matchAll(/\bt\((['"])((?:(?!\1).)*)\1/g)].map((match) => match[2]));
+  for (const [, text] of page.matchAll(/data-i18n>([^<]+)</g)) keys.add(text);
+  for (const [tag] of page.matchAll(/<[^>]*data-i18n-label[^>]*>/g)) keys.add(/aria-label="([^"]+)"/.exec(tag)[1]);
+  const { run } = ui();
+  const tables = plain(run(`[...paletteActions.flatMap((action) => [action.label, action.hint]),
+    ...Object.values(pageTitles), ...Object.values(filterLabels), ...decisionColumns.map((column) => column.label)]`));
+  tables.forEach((text) => keys.add(text));
+
+  assert.ok(keys.size > 250, 'the texts are still found in the source');
+  assert.deepEqual([...keys].filter((key) => !(key in german)), []);
+  const holes = (text) => [...new Set(text.match(/\{\d\}/g))].sort().join();
+  assert.deepEqual(Object.keys(german).filter((key) => holes(key) !== holes(german[key])), []);
+});
+
+test('a wrong password is named as such, not as an ended session', async () => {
+  const { element, run } = ui({ globals: {
+    fetch: async () => ({ status: 401, ok: false, text: async () => '{"message":"invalid username or password"}' }),
+  } });
+  for (const id of ['#login-submit', '#login-error', '#username', '#password']) element(id);
+  await run(`$('#login-form').listeners.submit({ preventDefault() {} })`);
+  assert.equal(run(`$('#login-error').textContent`), 'invalid username or password');
+});
+
+test('the stored language wins over the browser language', () => {
+  const storage = (value) => ({ getItem: (key) => (key === 'cswebui.lang' ? value : null), setItem() {} });
+  const language = (stored, browser) => ui({ storage: storage(stored), globals: { DE: german, navigator: { language: browser } } }).run(`t('Decisions')`);
+  assert.equal(language(null, 'de-AT'), 'Sperren');
+  assert.equal(language('en', 'de-DE'), 'Decisions');
+  assert.equal(language('de', 'en-US'), 'Sperren');
+  assert.equal(language(null, 'fr-FR'), 'Decisions');
+});
+
+test('addresses are recognised and other input is left to the page search', () => {
+  const { run } = ui();
+  const scope = (text) => run(`parseAddress(${JSON.stringify(text)})?.scope`);
+  for (const ip of ['1.2.3.4', ' 1.2.3.4 ', '2001:db8::1', '::1']) assert.equal(scope(ip), 'ip', ip);
+  for (const range of ['1.2.3.0/24', '2001:db8::/32']) assert.equal(scope(range), 'range', range);
+  for (const other of ['', 'ban', '1.2.3', '1.2.3.256', '1.2.3.4/33', '1.2.3.4 5', 'fe::1::2', '10:30:00', '1:2:3:4:5:6:7']) assert.equal(scope(other), undefined, other);
+
+  const ids = (query) => plain(run(`addressActions(${JSON.stringify(query)}).map((action) => action.id)`));
+  assert.deepEqual(ids('1.2.3.4'), ['lookup', 'ban', 'allow']);
+  assert.deepEqual(ids('hub'), []);
+});
+
+test('a range covers exactly its own addresses', () => {
+  const { run } = ui();
+  const covers = (range, ip) => run(`addressCovers('${range}', '${ip}')`);
+  assert.equal(covers('203.0.113.0/28', '203.0.113.15'), true);
+  assert.equal(covers('203.0.113.0/28', '203.0.113.16'), false);
+  assert.equal(covers('0.0.0.0/0', '203.0.113.16'), true);
+  assert.equal(covers('2001:db8::/32', '2001:db8:ffff::1'), true);
+  assert.equal(covers('2001:db8::/32', '2001:db9::1'), false);
+  assert.equal(covers('0.0.0.0/0', '2001:db8::1'), false, 'the address family has to match');
+  assert.equal(covers('203.0.113.0/24', '203.0.113.0/28'), true);
+  assert.equal(covers('203.0.113.0/28', '203.0.113.0/24'), false, 'a part does not cover the whole');
+});
+
+test('the add decision command opens the form without leaving the page', () => {
+  const { run, context } = ui();
+  context.location.hash = '#/alerts';
+  run(`closePalette = () => {}; showDecisionForm = (...args) => { state.form = args; };
+    paletteMatches = paletteActions; runPaletteAction('new-decision');`);
+  assert.equal(run('state.form[0]'), 'local');
+  assert.equal(context.location.hash, '#/alerts', 'a hash change would close the form again');
+});
+
+test('old geo links open the overview and system pages keep their own titles', () => {
+  for (const [hash, title, section] of [['#/geo', 'Overview', 'dashboard'], ['#/metrics', 'Metrics', 'system'], ['#/inspect', 'IP address', 'inspect']]) {
+    const { run, context, groups, element } = ui();
+    element('#nav-toggle').attributes['aria-expanded'] = 'false';
+    const links = ['dashboard', 'system'].map((route) => { const link = element(`#nav-${route}`); link.dataset.route = route; return link; });
+    groups.set('#nav a', links);
+    context.location.hash = hash;
+    run(`for (const name of Object.keys(routes)) if (routes[name] !== renderDashboard) routes[name] = async () => {};
+      api = () => new Promise(() => {});`);
+    element('#range');
+    run('route()');
+    assert.equal(context.document.title, `${title} · CrowdSec`);
+    assert.deepEqual(links.filter((link) => link.classList.contains('active')).map((link) => link.dataset.route), section === 'inspect' ? [] : [section]);
+  }
+});
+
+test('applying a filter updates the chips', async () => {
+  const { element, run } = ui();
+  for (const id of ['#f-ip', '#alerts-body', '#alert-filters', '#alerts-chips']) element(id);
+  run(`api = async () => ({ alerts: [] });`);
+  await run('renderAlerts()');
+  assert.equal(run(`$('#alerts-chips').innerHTML`), '');
+  run(`$('#f-ip').value = '192.0.2.1'`);
+  await run(`$('#alert-filters').listeners.submit({ preventDefault() {} })`);
+  assert.match(run(`$('#alerts-chips').innerHTML`), /192\.0\.2\.1/);
+});
+
+test('the protection status never claims more than the data shows', async (t) => {
+  const now = '2026-10-30T12:00:00Z';
+  const ago = (minutes) => new Date(Date.parse(now) - minutes * 60000).toISOString();
+  const engine = { machine_id: 'engine', osname: 'alpine', last_heartbeat: ago(1) };
+  const console_ = { machine_id: 'cswebui', last_heartbeat: ago(0) };
+  const data = (change = {}) => ({
+    generated_at: now, lapi_reachable: true, data_sources: { metrics: true },
+    machines: { total: 1, items: [engine] }, bouncers: { total: 1, active: 1 }, health: {}, ...change,
+  });
+  const cases = {
+    'all parts report': [data(), 'ok'],
+    'local API down': [data({ lapi_reachable: false }), 'bad'],
+    'database unreadable': [data({ data_sources: { metrics: true, machines: false, bouncers: false } }), 'unknown'],
+    'only the console itself is online': [data({ data_sources: {}, machines: { total: 2, items: [{ ...engine, last_heartbeat: ago(60) }, console_] } }), 'bad'],
+    'engine reports without metrics': [data({ data_sources: {} }), 'ok'],
+    'no bouncer registered': [data({ bouncers: { total: 0, active: 0 } }), 'warn'],
+    'no bouncer active': [data({ bouncers: { total: 2, active: 0 } }), 'warn'],
+    'shared blocklist down': [data({ health: { blocklist: { state: 'unavailable', detail: 'timeout' } } }), 'warn'],
+  };
+  for (const [name, [input, expected]] of Object.entries(cases)) {
+    await t.test(name, () => {
+      const { run } = ui();
+      assert.equal(run(`protectionStatus(${JSON.stringify(input)}).state`), expected);
+    });
+  }
+});
+
+// The API answers with every decision of a matching alert, so a community alert
+// brings thousands of unrelated ones along.
+const inspected = [
+  { id: 1, value: '203.0.113.7', scope: 'Ip', type: 'ban', duration: '3h0m0s' },
+  { id: 2, value: '203.0.113.7', scope: 'Ip', type: 'ban', duration: '1h0m0s' },
+  { id: 3, value: '203.0.113.7', scope: 'Ip', type: 'ban', duration: '-5m0s' },
+  { id: 4, value: '198.51.100.1', scope: 'Ip', type: 'ban', duration: '3h0m0s' },
+  { id: 5, value: '203.0.113.0/28', scope: 'Range', type: 'ban', duration: '3h0m0s' },
+];
+
+test('unban removes only the active decisions of that address', async (t) => {
+  for (const [name, confirmed, failing, deleted, message] of [
+    ['confirmed', true, 0, [1, 2], /Removed 2 decision/],
+    ['cancelled', false, 0, [], null],
+    ['one deletion fails', true, 2, [1, 2], /Removed 1 of 2 decisions: refused/],
+  ]) {
+    await t.test(name, async () => {
+      const { element, context, run } = ui();
+      const button = element('#unban');
+      const asked = [];
+      context.confirm = (text) => { asked.push(text); return confirmed; };
+      run(`state.deleted = []; state.messages = []; toast = (text) => { state.messages.push(text); }; refreshView = () => {};
+        api = async (path, options) => {
+          if (options?.method !== 'DELETE') return { decisions: ${JSON.stringify(inspected)} };
+          const id = Number(path.split('/').pop());
+          state.deleted.push(id);
+          if (id === ${failing}) throw new Error('refused');
+        };`);
+      await run(`unbanAddress('203.0.113.7', $('#unban'))`);
+      assert.deepEqual(plain(run('state.deleted')), deleted);
+      assert.match(asked[0], /203\.0\.113\.0\/28/, 'the remaining range ban is announced');
+      if (message) assert.match(run('state.messages[0]'), message);
+      assert.equal(button.disabled, false);
+    });
+  }
+});
+
+test('decision filters drop the other decisions of a matching alert', () => {
+  const { run } = ui();
+  const all = [
+    { id: 1, value: '203.0.113.7', scope: 'Ip', type: 'ban', origin: 'CAPI', scenario: 'ssh' },
+    { id: 2, value: '203.0.113.0/24', scope: 'Range', type: 'captcha', origin: 'cscli', scenario: 'manual' },
+    { id: 3, value: '198.51.100.1', scope: 'Ip', type: 'ban', origin: 'lists', scenario: 'http' },
+  ];
+  const ids = (query) => plain(run(`${JSON.stringify(all)}.filter((d) => matchesFilters(d, new URLSearchParams('${query}'))).map((d) => d.id)`));
+  assert.deepEqual(ids(''), [1, 2, 3]);
+  assert.deepEqual(ids('range=203.0.113.0/28'), [2]);
+  assert.deepEqual(ids('ip=203.0.113.7'), [1, 2]);
+  assert.deepEqual(ids('scope=ip'), [1, 3], 'the API spells the scope Ip');
+  assert.deepEqual(ids('type=captcha'), [2]);
+  assert.deepEqual(ids('origin=CAPI'), [1]);
+  assert.deepEqual(ids('scenario=http&type=ban'), [3]);
+});
+
+test('the address verdict separates blocked, allowed, free and unknown', () => {
+  const { run } = ui();
+  const verdict = (data) => run(`inspectVerdict(${JSON.stringify({ ip: '203.0.113.7', decisions: [], allowlists: [], errors: {}, ...data })}).title`);
+  assert.equal(verdict({ decisions: inspected }), '203.0.113.7 is blocked');
+  assert.equal(verdict({ decisions: inspected.slice(2, 4) }), '203.0.113.7 is not blocked', 'expired and foreign decisions do not count');
+  assert.equal(verdict({ decisions: inspected.slice(4) }), '203.0.113.7 is blocked', 'a range ban blocks the address');
+  assert.match(verdict({ errors: { decisions: 'down' } }), /unknown/);
+  assert.match(verdict({ decisions_limited: true }), /unknown/, 'a cut-off search is no proof');
+});
+
+test('expiry comes from the duration when the API sends no end date', () => {
+  const { run } = ui();
+  const decisions = ['30m0s', '5h0m0s', '-10m0s'].map((duration) => ({ duration }));
+  const summary = plain(run(`summarizeExpiry(${JSON.stringify(decisions)}, Date.now())`));
+  assert.deepEqual(summary.buckets.map((bucket) => bucket.count), [1, 1, 0, 0, 0]);
+  assert.equal(summary.permanent, 0, 'a missing end date is not a permanent ban');
+  assert.equal(run(`fmtDuration('-10m0s')`), 'expired');
+});
+
+test('scenarios without a colour of their own share one band that keeps the total', () => {
+  const { run } = ui();
+  const names = ['a', 'b', 'c', 'd', 'e', 'f', 'g'];
+  const breakdown = Object.fromEntries(names.map((name) => [name, 1]));
+  const html = run(`renderStackedChart(${JSON.stringify([{ time: '2026-10-30T12:00:00Z', count: 7, breakdown }])}, ${JSON.stringify(names.map((name) => ({ name, count: 1 })))})`);
+  assert.equal((html.match(/class="swatch"/g) || []).length, 6);
+  assert.match(html, /Other/);
+});
